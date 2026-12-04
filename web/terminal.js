@@ -1,0 +1,834 @@
+import {reviewHostKey} from './admin.js';
+import {Terminal} from './vendor/xterm.mjs';
+import {FitAddon} from './vendor/fit.mjs';
+
+const LAYOUTS = [['single', '单窗'], ['side', '左右分屏'], ['stack', '上下分屏']];
+// Each xterm renderer owns its colors; updating options preserves its buffer, selection and connection.
+function terminalTheme() {
+  const styles = getComputedStyle(document.documentElement);
+  const color = name => styles.getPropertyValue('--et-' + name).trim();
+  const theme = {background:color('bg'), foreground:color('fg'), cursor:color('cursor'),
+    cursorAccent:color('bg'), selectionBackground:color('selection')};
+  if (document.documentElement.dataset.theme === 'light') Object.assign(theme, {
+    black:'#202b32', red:'#a63436', green:'#246432', yellow:'#745714', blue:'#264d9b',
+    magenta:'#803b77', cyan:'#176369', white:'#53616b', brightBlack:'#59666e',
+    brightRed:'#b63839', brightGreen:'#1f6e3d', brightYellow:'#855c08', brightBlue:'#305bc3',
+    brightMagenta:'#964086', brightCyan:'#05717b', brightWhite:'#3a4852'
+  });
+  return theme;
+}
+const LIMIT = 8 * 1024 * 1024;
+const encoder = new TextEncoder();
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+function btn(label, run, cls = '') {
+  const b = el('button', cls, label);
+  b.type = 'button';
+  b.addEventListener('click', run);
+  return b;
+}
+function setAttr(n, name, val) { n.setAttribute(name, String(val)); return n; }
+function b64(bytes) {
+  let raw = '';
+  for (let i = 0; i < bytes.length; i += 16384) raw += String.fromCharCode(...bytes.subarray(i,i+16384));
+  return btoa(raw);
+}
+function bytes(str) { return Uint8Array.from(atob(str), c => c.charCodeAt(0)); }
+function restored(key) {
+  try { return JSON.parse(sessionStorage.getItem(key)) || {}; } catch { return {}; }
+}
+function sizeText(n) {
+  if (!Number.isFinite(n)) return '—';
+  if (n >= 1048576) return (n/1048576).toFixed(1) + ' MiB';
+  if (n >= 1024) return (n/1024).toFixed(1) + ' KiB';
+  return n + ' B';
+}
+function scopeMatches(scope, h) { return !scope || scope === 'global' || scope === 'host:'+h.id || scope === 'env:'+h.envId; }
+function showModal(target, title, content, actions = []) {
+  const d = el('dialog','et-dialog'), head = el('header');
+  head.append(el('h2','',title),setAttr(btn('×',() => d.close()),'aria-label','关闭'));
+  const body = el('div','et-dbody'); body.append(content);
+  const foot = el('footer');
+  for (const [label,run,cls] of actions) foot.append(btn(label, () => run(d),cls));
+  d.append(head, body); if (actions.length) d.append(foot);
+  target.append(d);
+  d.addEventListener('close', () => d.remove(), {once:true});
+  d.showModal();
+  return d;
+}
+
+export async function mountTerminal(container, api, options = {}) {
+  const scope = new AbortController(), signal = scope.signal;
+  if (options.signal?.aborted) return () => {};
+  let stopped = false, layout = 'single', active = null, visible = [], zoom = null, split = 50, pendingFocus = null;
+  let snap = options.snapshot || await api('snapshot', {});
+  let descriptors = [], hostFilter = '', fitTimer, opening = false;
+  const key = 'dsh-env-terminal-layout:' + (options.storageKey || location.pathname);
+  const old = restored(key), terminals = new Map();
+  document.documentElement.addEventListener('dsh-console-theme', () => {
+    const theme = terminalTheme();
+    for (const view of terminals.values()) if (view.term) view.term.options.theme = theme;
+  }, {signal});
+  const root = el('section','et-root'), heading = el('header','et-heading'), cols = el('div','et-cols');
+  const aside = el('aside','et-catalog'), tree = el('div','et-tree');
+  const main = el('section','et-console'), bar = el('div','et-bar'), tabs = el('div','et-tabs');
+  const desk = el('div','et-desk'), status = setAttr(el('div','et-notice'),'role','status');
+  const handoffNote=el('div'), message=el('div');
+  handoffNote.hidden=true;status.append(handoffNote,message);
+  const splitHandle = setAttr(el('div','et-divider'),'role','separator');
+  splitHandle.tabIndex = 0;
+  const newButton = btn('新建终端',() => chooseHost(), 'et-primary');
+  const title = el('div'); title.append(el('h1','','远程控制台'));
+  const count = el('small'); title.append(count);
+  heading.append(title,newButton);
+  const search = el('input','et-search'); search.type='search'; search.placeholder='搜索主机或地址';
+  search.setAttribute('aria-label','搜索主机或地址');
+  search.addEventListener('input', () => {hostFilter = search.value.trim().toLowerCase(); renderTree();});
+  aside.append(el('strong','','主机目录'),search,tree);
+  if (options.onNavigate) aside.append(btn('管理环境资产',() => options.onNavigate('assets'),'et-link'));
+  const toolbarRight = el('div','et-toolbar-group');
+  const fileBtn=btn('文件',() => activeView() && files(activeView()));
+  const quickBtn=btn('快捷命令',() => activeView() && quick(activeView()));
+  const searchBtn=btn('查找输出',() => activeView() && findOutput(activeView()));
+  const moreBtn=btn('更多',()=>sessionMenu(active));
+  const passwordPicker=el('div','et-password-picker');
+  const passwordBtn=btn('粘贴密码 ▾',togglePasswordMenu);
+  passwordBtn.setAttribute('aria-expanded','false');
+  passwordBtn.title='选择当前主机的已存密码，粘贴后按回车提交';
+  const passwordMenu=setAttr(el('div','et-password-menu'),'aria-label','当前节点的密码');
+  passwordMenu.setAttribute('role','group');passwordMenu.hidden=true;
+  passwordPicker.append(passwordBtn,passwordMenu);
+  let passwordView=null, menuRequest=0;
+  const switchBtn=btn('切换用户',beginElevation);
+  const switchTarget=el('span','et-muted');
+  const sendPassword=btn('发送已存密码',()=>elevationAction('send'));
+  const verifySwitch=btn('已返回命令提示符，核验身份',()=>elevationAction('verify'));
+  toolbarRight.append(fileBtn,quickBtn,switchBtn,switchTarget,sendPassword,verifySwitch,searchBtn,passwordPicker,moreBtn);
+  const layoutBtns=el('div','et-layout');
+  for (const [id,label] of LAYOUTS) {
+    const b=btn(label,()=>changeLayout(id)); b.dataset.layout=id; layoutBtns.append(b);
+  }
+  bar.append(toolbarRight,layoutBtns);
+  const approval = el('div','et-approval');
+  approval.hidden=true;approval.setAttribute('aria-label','本终端的授权请求');
+  main.append(tabs,bar,desk,approval,status); cols.append(aside,main); root.append(heading,cols);
+  container.replaceChildren(root);
+  const host = id => snap.hosts.find(h=>h.id===id);
+  const user = s => s.user || host(s.hostId)?.identities?.find(x=>x.id===s.identityId)?.user || '';
+  const name = s => host(s.hostId)?.name || s.hostName || s.name || s.hostId;
+  const displayView=id=>terminals.get(id);
+  const activeView=()=>displayView(active);
+  const tabId=v=>v.s.id;
+  const sharedId=s=>s?.managedConnectionId || (s?.shared?s.connectionId||s.id:null);
+  function notify(msg) { if (!stopped) message.textContent=String(msg || ''); }
+  function persist() {
+    const shared=descriptors.map(sharedId).filter(Boolean);
+    const savedId=id=>{const connection=sharedId(terminals.get(id)?.s);return connection?'shared:'+connection:id;};
+    try { sessionStorage.setItem(key,JSON.stringify({active:savedId(active),layout,visible:visible.map(savedId),split,shared})); } catch {}
+  }
+  let displayedApproval=null, decidingApproval=null;
+  function refreshApproval() {
+    const v=activeView();
+    const req=sharedId(v?.s)&&(snap.pending||[]).find(r=>r.chatId===v.s.chatId && r.hostId===v.s.hostId &&
+      r.identityId===v.s.identityId && (!r.action?.terminalId||r.action.terminalId===v.s.id) && ['run','elevate','command_plan'].includes(r.action?.kind));
+    if(displayedApproval===req?.id)return;
+    displayedApproval=req?.id;
+    approval.hidden=!req;approval.replaceChildren();
+    if(!req){scheduleFit();return;}
+    const target=req.action.kind==='elevate'?'root':req.action.expectedUser||v.s.effectiveUser||user(v.s);
+    const users=[req.action.expectedUser,target]
+      .filter((item,i,all)=>item && (i===0||item!==all[i-1]));
+    const label=el('strong','','等待你授权 · '+(v.s.chatLabel||v.s.chatId)+' · '+name(v.s)+' · '+users.join(' → '));
+    const plan=req.action.kind==='command_plan';
+    let code;
+    if(plan){
+      code=setAttr(el('ol','et-plan-commands'),'aria-label','待授权的命令');
+      for(const command of req.action.commands||[]){
+        const item=el('li');item.append(el('pre','',command));code.append(item);
+      }
+    }else code=el('pre','',req.action.command||req.command);
+    const controls=el('div','et-toolbar-group');
+    const decide=async allow=>{
+      if(decidingApproval || stopped || displayedApproval!==req.id)return;
+      decidingApproval=req.id;
+      for(const b of controls.children)b.disabled=true;
+      try{
+        const decision=await api('access.decide',{id:req.id,allow,...(plan&&allow?{reviewedPlan:true}:{})});
+        if(stopped)return;
+        if(decision.status!==(allow?'approved':'rejected'))throw Error('请求已失效');
+        snap={...snap,pending:snap.pending.filter(r=>r.id!==req.id)};
+        refreshApproval();
+        notify(allow?(plan?'已允许此命令组。':'已允许本次执行。'):'已拒绝此次请求。');
+        if(options.refreshSnapshot)await options.refreshSnapshot();
+      }catch(error){if(!stopped)err(error);}
+      finally{decidingApproval=null;for(const b of controls.children)b.disabled=false;}
+    };
+    const accept=btn(plan?'允许此命令组':'允许本次执行',()=>decide(true),'et-primary');
+    if(plan&&!(req.action.commands?.length>=2))accept.disabled=true;
+    controls.append(btn('拒绝',()=>decide(false)),accept);
+    if((req.scopeOffer||req.action.scopeOffer)?.kind==='configured-commands' && options.reviewApproval)
+      controls.append(btn('按配置免审…',()=>options.reviewApproval(req.id)));
+    approval.append(label);
+    if(plan)approval.append(el('span','et-muted','批准后 5 分钟内，可在当前终端按顺序各执行一次。'));
+    if(req.action.switchCommand)approval.append(el('span','et-muted','先执行 '+req.action.switchCommand));
+    approval.append(code,controls);scheduleFit();
+  }
+  options.snapshotEvents?.addEventListener('terminal-snapshot',event=>{
+    if(stopped)return;
+    snap=event.detail;refreshApproval();
+  },{signal});
+  function err(e) { notify(e?.message || e); }
+  function live(s) { return !['closed','error','ended','failed','exited'].includes(s?.state); }
+  function closePasswordMenu(){
+    menuRequest++;passwordView=null;
+    passwordMenu.hidden=true;passwordMenu.replaceChildren();passwordBtn.setAttribute('aria-expanded','false');
+  }
+  async function togglePasswordMenu(){
+    if(!passwordMenu.hidden){closePasswordMenu();return;}
+    const v=activeView();
+    if(!v || stopped || v.dead || !live(v.s))return;
+    const request=++menuRequest;
+    passwordView=v;passwordMenu.hidden=false;passwordBtn.setAttribute('aria-expanded','true');
+    passwordMenu.textContent='正在读取账号…';
+    try{
+      const options=await api('terminal.passwordOptions',{id:v.s.id});
+      if(stopped || request!==menuRequest || activeView()!==v || v.dead)return;
+      passwordMenu.replaceChildren();
+      if(!options.length){passwordMenu.textContent='此节点没有已存密码';return;}
+      for(const choice of options)passwordMenu.append(btn(choice.label,async()=>{
+        if(request!==menuRequest || activeView()!==v || !live(v.s) || v.dead)return;
+        closePasswordMenu();v.pastingPassword=true;passwordBtn.disabled=true;
+        try{
+          await api('terminal.pastePassword',{id:v.s.id,optionId:choice.id});
+          if(!stopped && !v.dead && activeView()===v){notify('密码已粘贴，按回车提交。');v.term?.focus();}
+        }catch(error){if(!stopped && !v.dead && activeView()===v)err(error);}
+        finally{
+          v.pastingPassword=false;
+          if(!stopped && activeView()===v)passwordBtn.disabled=v.dead || !live(v.s);
+        }
+      }));
+      if(document.activeElement===passwordBtn)passwordMenu.firstElementChild?.focus();
+    }catch(error){if(request===menuRequest && !stopped){closePasswordMenu();err(error);}}
+  }
+  document.addEventListener('pointerdown',e=>{
+    if(passwordView && !passwordPicker.contains(e.target))closePasswordMenu();
+  },{signal});
+  passwordPicker.addEventListener('focusout',e=>{
+    if(passwordView && e.relatedTarget && !passwordPicker.contains(e.relatedTarget))closePasswordMenu();
+  },{signal});
+  passwordPicker.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && passwordView){e.preventDefault();closePasswordMenu();passwordBtn.focus();}
+  },{signal});
+  function renderElevation() {
+    const v=activeView(), profile=v&&host(v.s.hostId)?.elevation, pending=v?.elevation;
+    const switching=pending?.phase==='switching';
+    const handoff=switching?pending.handoffReason||'':'';
+    if(handoffNote.textContent!==handoff)handoffNote.textContent=handoff;
+    handoffNote.hidden=!handoff;
+    switchBtn.hidden=!profile||!live(v?.s)||switching||v?.s.effectiveUser===profile?.user;
+    switchBtn.disabled=!!v?.elevationBusy || !!v?.s.awaitingInitialPrompt;
+    if(profile){switchBtn.textContent='切换到 '+profile.user;switchBtn.title=v?.s.awaitingInitialPrompt?'请先在本终端完成登录启动流程':profile.command;}
+    switchTarget.hidden=!switching&&!['unverified','mismatch'].includes(pending?.phase);
+    switchTarget.textContent=switching?'正在切换至 '+(pending.expectedUser||profile?.user||'目标账号'):pending?.phase==='unverified'?'前台进程身份未核验，可继续手动操作':'核验身份与目标不符';
+    const autoVerify=pending?.autoVerifying ?? (!!sharedId(v?.s) && pending?.expectedUser==='root' && Date.now()<pending.expiresAt);
+    if(handoff)switchTarget.textContent='等待人工处理';
+    else if(switching && pending.passwordIssue)switchTarget.textContent=pending.passwordIssue;
+    else if(switching && pending.autoWaiting)switchTarget.textContent+=' · 正在等待密码提示';
+    else if(switching && autoVerify)switchTarget.textContent+=' · 后台核验中';
+    sendPassword.hidden=!switching||!pending?.hasPassword||!pending?.guarded||!v?.ownedTicket||pending.used||pending.autoWaiting;
+    sendPassword.disabled=!pending?.canSend||!!v?.elevationBusy;
+    verifySwitch.hidden=!switching || (autoVerify && !handoff);
+    verifySwitch.disabled=!!v?.elevationBusy;
+  }
+  function beginElevation() {
+    const v=activeView();
+    if(!v||v.dead||v.elevationBusy||!live(v.s))return;
+    if(v.s.terminalState!=='untracked'){elevationAction('begin');return;}
+    const profile=host(v.s.hostId)?.elevation;
+    if(!profile)return;
+    const content=el('div');
+    content.append(el('p','','请确认 '+name(v.s)+' 已回到空闲的命令提示符，且输入行为空。'),el('pre','et-paste',profile.command));
+    showModal(root,'切换到 '+profile.user,content,[['取消',d=>d.close()],['已在命令提示符，切换',d=>{
+      d.close();
+      if(activeView()===v)elevationAction('begin',true);
+    },'et-primary']]);
+  }
+  async function elevationAction(op,ownerAtPrompt=false) {
+    const v=activeView();
+    if(!v||v.dead||v.elevationBusy||!live(v.s))return;
+    v.elevationBusy=true;v.elevationEpoch++;renderElevation();
+    try{
+      if(op==='begin'){
+        const result=await api('terminal.elevate.begin',{id:v.s.id,...(ownerAtPrompt?{ownerAtPrompt:true}:{})});
+        if(stopped||v.dead)return;
+        if(result.terminal?.id!==v.s.id)throw Error('切换操作返回了不同终端，请重新打开连接。');
+        v.ownedTicket=result.ticket;
+        v.elevation=result.elevation||{...result,phase:result.phase||'switching',expectedUser:result.expectedUser||result.elevationUser||host(v.s.hostId)?.elevation?.user};
+        if(activeView()===v){
+          v.term?.focus();
+          notify(host(v.s.hostId)?.elevation?.waitFor?'切换命令已发送，正在等待配置的认证提示。':'切换命令已发送。如有密码提示，请在本终端完成认证。');
+        }
+      }else if(op==='verify'){
+        await api('terminal.elevate.verify',{id:v.s.id});
+        if(activeView()===v)notify('已请求核验当前终端身份。');
+      }else if(op==='send'){
+        await api('terminal.elevate.send',{id:v.s.id,ticket:v.ownedTicket});
+        if(activeView()===v)notify('已发送密码，请等待远端提示。');
+      }
+    }catch(error){if(!stopped&&!v.dead)err(error);}
+    finally{v.elevationBusy=false;if(!stopped&&!v.dead)renderElevation();}
+  }
+  function focusDisplay(id) {
+    const v=displayView(id);
+    if(v?.term){v.term.focus();pendingFocus=null;}else pendingFocus=id;
+  }
+  function visibleViews() {
+    return zoom ? [zoom] : layout==='single' ? [active].filter(Boolean) : visible.slice(0,2);
+  }
+  function chooseVisible(id) {
+    if (!id || visible.includes(id)) return;
+    if (visible.length<2) visible.push(id);
+    else visible[Math.max(0,visible.indexOf(active))]=id;
+  }
+  function activate(id) {
+    if (!terminals.has(id)) return;
+    chooseVisible(id);
+    active=id; if(zoom) zoom=id;
+    pendingFocus = id;
+    renderDesk();
+    focusDisplay(id);
+  }
+  function changeLayout(id) {
+    layout=id; zoom=null; visible=visible.filter(x=>terminals.has(x)).slice(0,2);
+    if (active && !visible.includes(active)) visible=[active,...visible].slice(0,2);
+    if (layout!=='single' && visible.length<2) {
+      const other=descriptors.find(s=>!visible.includes(s.id));
+      if (other) visible.push(other.id);
+    }
+    renderDesk();
+  }
+  function setSplit(value) {
+    split=Math.max(22,Math.min(78,value)); desk.style.setProperty('--et-a',split+'fr');
+    desk.style.setProperty('--et-b',(100-split)+'fr');
+    splitHandle.setAttribute('aria-valuenow',String(Math.round(split)));
+    persist(); scheduleFit();
+  }
+  splitHandle.onpointerdown = e => {e.preventDefault(); splitHandle.setPointerCapture(e.pointerId);};
+  splitHandle.onpointermove = e => {
+    if (!splitHandle.hasPointerCapture(e.pointerId)) return;
+    const box=desk.getBoundingClientRect();
+    setSplit(layout==='stack'||matchMedia('(max-width:720px)').matches ? (e.clientY-box.top)*100/box.height : (e.clientX-box.left)*100/box.width);
+  };
+  splitHandle.onpointerup = e => {if(splitHandle.hasPointerCapture(e.pointerId))splitHandle.releasePointerCapture(e.pointerId);};
+  splitHandle.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();setSplit(split+(['ArrowRight','ArrowDown'].includes(e.key)?5:-5));}};
+  const empty=el('div','et-empty'); empty.append(el('strong','','选择主机打开终端'),btn('选择主机',()=>chooseHost()));
+  function renderDesk() {
+    const ids=visibleViews(), multi=!zoom&&layout!=='single';
+    desk.dataset.layout=multi?layout:'single'; splitHandle.setAttribute('aria-orientation',layout==='stack'?'horizontal':'vertical');
+    for(const descriptor of descriptors) {
+      const id=descriptor.id, v=terminals.get(id);
+      const index=ids.indexOf(id);
+      v.pane.hidden=index===-1; v.pane.style.order=index===-1?5:index*2;
+      v.pane.classList.toggle('et-focused',id===active);
+      if (!v.pane.isConnected) desk.append(v.pane);
+    }
+    if(!empty.isConnected)desk.append(empty);
+    empty.hidden=multi?ids.length>=2:ids.length>0;
+    empty.style.order=ids.length?'2':'0';
+    if(!splitHandle.isConnected)desk.append(splitHandle);
+    splitHandle.hidden=!multi||!ids.length; splitHandle.style.order='1';
+    if(multi&&!ids.length)desk.dataset.layout='single';
+    for(const b of layoutBtns.children)b.setAttribute('aria-pressed',String(b.dataset.layout===layout&&!zoom));
+    for(const s of descriptors) {
+      const v=terminals.get(s.id);
+      if(!v.tab){
+        const tab=el('div','et-tab'),select=btn('',()=>activate(s.id));
+        tab.append(select,setAttr(btn('×',()=>askClose(s.id)),'aria-label',sharedId(s)?'离开共享终端 · '+(s.chatLabel||s.chatId):'结束 '+name(s)+' 的终端'));
+        tab.oncontextmenu=e=>{e.preventDefault();sessionMenu(s.id);};
+        tab.draggable=true;tab.ondragstart=e=>e.dataTransfer.setData('application/x-dsh-terminal',s.id);
+        tabs.append(tab);v.tab=tab;
+      }
+      const shown=displayView(s.id), label=name(shown.s)+(sharedId(s)?' · '+(s.chatLabel||s.chatId||'对话'):'');
+      const select=v.tab.firstElementChild;
+      if(select.textContent!==label)select.textContent=label;
+      select.title=(user(s)?user(s)+'@':'')+label;
+      v.tab.classList.toggle('selected',s.id===active);
+    }
+    const current=activeView();
+    quickBtn.disabled=!current||!live(current.s);
+    fileBtn.disabled=quickBtn.disabled;
+    fileBtn.title='打开文件并查看文件操作使用的账号';
+    searchBtn.disabled=!current; moreBtn.disabled=!descriptors.length;
+    passwordBtn.disabled=!current || !live(current.s) || !!current.pastingPassword;
+    if(passwordView && (passwordView!==current || passwordBtn.disabled))closePasswordMenu();
+    count.textContent=descriptors.length+' 个终端';
+    renderElevation();refreshApproval();
+    setSplit(split);persist();
+  }
+  function scheduleFit() {clearTimeout(fitTimer);if(!stopped) fitTimer=setTimeout(()=>{for(const id of visibleViews())fitPane(displayView(id));},45);}
+  function fitPane(v) {
+    if(!v || v.pane.hidden || v.screen.hidden || stopped || v.screen.clientWidth<12 || v.screen.clientHeight<8)return;
+    if(!v.term) startView(v);
+    try{v.fit.fit();}catch(e){err(e);}
+    if (pendingFocus === tabId(v)) {v.term.focus();pendingFocus=null;}
+    if (live(v.s) && !v.resizeBusy && v.term.cols>1 && v.term.rows>0) resizeRemote(v);
+  }
+  async function resizeRemote(v){
+    const dims=v.term.cols+'x'+v.term.rows;
+    if(v.size===dims||v.resizeBusy||v.dead)return;
+    v.resizeBusy=true;
+    try {await api('terminal.resize',{id:v.s.id,cols:v.term.cols,rows:v.term.rows});v.size=dims;}
+    catch(e){err(e);}
+    finally{v.resizeBusy=false;if(!stopped&&!v.dead&&dims!==v.term.cols+'x'+v.term.rows)scheduleFit();}
+  }
+  function focused(id) {
+    if(active===id)return;
+    active=id;renderDesk();
+  }
+  function updateCaption(v) {
+    const s=v.s, login=user(s);
+    const current=s.effectiveUser || (s.terminalState||sharedId(s)?'待核验':login);
+    v.address.textContent=(host(s.hostId)?.address||'')+' · 登录 '+login+' · 当前 '+current;
+    v.meta.title=s.promptIssue || '';
+    v.meta.textContent=!live(s)?'已结束':s.awaitingInitialPrompt?'等待登录提示符':({starting:'正在初始化',editing:'人工输入中',busy:'执行中',private:'正在认证',closed:'已结束'}[s.terminalState]||
+      (sharedId(s)?'共享终端':'已连接'));
+  }
+  function view(s) {
+    const id=s.id;
+    const pane=el('section','et-pane'), cap=el('div','et-caption'), screen=el('div','et-screen');
+    const meta=el('span','et-state'),address=el('span','et-address');
+    if(sharedId(s))pane.dataset.managedConnection=sharedId(s);
+    cap.append(el('strong','',name(s)),address,meta,
+      setAttr(btn('⛶',()=>{if(zoom===id)zoom=null;else{zoom=id;active=id;}renderDesk();}),'aria-label','最大化或还原窗格'));
+    pane.append(cap,screen);
+    const v={s,pane,cap,screen,address,meta,term:null,fit:null,cursor:0,lastOutput:null,readBusy:false,resizeBusy:false,dead:false,
+      elevation:s.elevation||null,ownedTicket:null,elevationEpoch:0,elevationBusy:false,
+      inputParts:[],inputLength:0,inputTimer:null,inputBusy:false,readTimer:null,readDelay:90,size:null,readEnded:false};
+    updateCaption(v);
+    pane.onpointerdown=()=>focused(id);
+    pane.ondragover=e=>{if(e.dataTransfer.types.includes('application/x-dsh-terminal'))e.preventDefault();};
+    pane.ondrop=e=>{
+      const other=e.dataTransfer.getData('application/x-dsh-terminal');
+      if(!terminals.has(other)||other===s.id)return;e.preventDefault();
+      visible=[s.id,other];active=other;zoom=null;if(layout==='single')layout='side';renderDesk();
+    };
+    return v;
+  }
+  function queueInput(v,data) {
+    if(stopped||v.dead||v.screen.hidden||v.pane.hidden||!live(v.s)||!data.length)return;
+    if(v.inputLength+data.length>512*1024){notify('待发送的输入过多，请等待当前输入发送完成。');return;}
+    v.inputParts.push(data);v.inputLength+=data.length;
+    if(!v.inputBusy&&!v.inputTimer)flushInput(v);
+  }
+  function ended(v) {
+    v.readEnded=true;v.s.state='closed';v.meta.textContent='已结束';
+    if(passwordView===v)closePasswordMenu();
+    if(activeView()===v)passwordBtn.disabled=true;
+    if(v.term){v.term.options.disableStdin=true;v.term.options.cursorBlink=false;}
+  }
+  async function flushInput(v) {
+    clearTimeout(v.inputTimer);v.inputTimer=null;
+    if(v.inputBusy||!v.inputLength||v.dead||stopped)return;
+    const merged=new Uint8Array(v.inputLength);let at=0;
+    for(const part of v.inputParts){merged.set(part,at);at+=part.length;}
+    v.inputParts=[];v.inputLength=0;v.inputBusy=true;
+    try {for(let off=0;off<merged.length;off+=16384)await api('terminal.input',{id:v.s.id,data:b64(merged.subarray(off,off+16384))});}
+    catch(e){v.inputParts=[];v.inputLength=0;notify('输入发送状态未知，未重发。'+(e?.message||e));}
+    finally{v.inputBusy=false;if(v.inputLength&&!v.dead&&!stopped)v.inputTimer=setTimeout(()=>flushInput(v),0);}
+  }
+  async function copySelection(v) {
+    if(!v.term?.hasSelection())return;
+    const text=v.term.getSelection();
+    try{await navigator.clipboard.writeText(text);}catch{notify('选区已保留。请按 Ctrl+Shift+C 或使用浏览器复制。');}
+  }
+  function paste(v,raw) {
+    if(!raw||!live(v.s)||stopped||v.dead)return;
+    const text=raw.replace(/\r\n?/g,'\n');
+    if(/[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]/.test(text)){notify('剪贴板含不可见控制字符，已取消粘贴。');return;}
+    const send=t=>{v.term.focus();v.term.paste(t);};
+    if (!text.includes('\n')){send(text);return;}
+    const wrap=el('div');wrap.append(el('p','','目标 '+user(v.s)+'@'+name(v.s)+'。多行内容可能逐行执行。'),el('pre','et-paste',text));
+    const trimmed=text.replace(/\n+$/,'');
+    const single=trimmed&&!trimmed.includes('\n');
+    showModal(root,'确认粘贴',wrap,[['取消',d=>d.close()],
+      [single?'仅填入单行':'发送多行',d=>{d.close();if(live(v.s)&&!stopped&&!v.dead)send(single?trimmed:text);},'et-primary']]);
+  }
+  async function poll(v) {
+    if(v.dead||stopped||v.readEnded||v.readBusy)return;
+    if(v.pane.hidden||v.screen.hidden||document.hidden) {v.readTimer=setTimeout(()=>poll(v),500);return;}
+    v.readBusy=true;
+    try{
+      const elevationEpoch=v.elevationEpoch;
+      const r=await api('terminal.read',{id:v.s.id,offset:v.cursor});
+      if(stopped||v.dead)return;
+      const next=Number(r.offset??r.cursor);
+      if(!Number.isSafeInteger(next)||next<0) throw Error('终端输出偏移无效');
+      if(r.reset||r.truncated){v.term.reset();notify(name(v.s)+' 的部分早期输出已超过缓冲区，只显示保留的记录。');}
+      if(r.data) await new Promise(resolve=>v.term.write(bytes(r.data),resolve));
+      if(!v.elevationBusy&&elevationEpoch===v.elevationEpoch){
+        if(Object.hasOwn(r,'elevation'))v.elevation=r.elevation;
+        if(Object.hasOwn(r,'effectiveUser'))v.s.effectiveUser=r.effectiveUser;
+        v.s.awaitingInitialPrompt=r.awaitingInitialPrompt===true;
+        v.s.promptIssue=r.promptIssue||'';
+        if(r.terminalState)v.s.terminalState=r.terminalState;
+        if(!v.elevation)v.ownedTicket=null;
+        else if(v.elevation.ticket)v.ownedTicket=v.elevation.ticket;
+        if(activeView()===v)renderElevation();
+      }
+      v.cursor=next;v.readDelay=r.data?30:180;
+      if(r.state&&!live({state:r.state})){
+        if(r.data){v.s.state=r.state;v.readDelay=0;}
+        else{
+          ended(v);
+          renderDesk();
+        }
+      }else updateCaption(v);
+    }catch(e){
+      if(!v.dead&&!stopped){
+        v.meta.textContent='正在恢复显示';
+        v.readDelay=Math.min(Math.max(450,v.readDelay*2),4000);
+        notify(name(v.s)+' · '+(e?.message||e));
+        try {
+          const listing=await api('terminal.list',{});
+          const items=Array.isArray(listing)?listing:listing.sessions;
+          if(!stopped&&!v.dead&&Array.isArray(items)&&!items.some(s=>s.id===v.s.id&&live(s))){
+            ended(v);
+            renderDesk();
+          }
+        }catch { /* The control connection may itself be unavailable. */ }
+      }
+    }
+    finally{v.readBusy=false;if(!v.dead&&!stopped&&!v.readEnded)v.readTimer=setTimeout(()=>poll(v),v.readDelay);}
+  }
+  function startView(v) {
+    v.term = new Terminal({cursorBlink:true,scrollback:6000,fontSize:14,fontFamily:'"Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace',
+      theme:terminalTheme(),minimumContrastRatio:4.5,allowProposedApi:false});
+    v.fit=new FitAddon();v.term.loadAddon(v.fit);v.term.open(v.screen);
+    v.term.onData(t=>queueInput(v,encoder.encode(t)));
+    v.term.onBinary(t=>queueInput(v,Uint8Array.from(t,c=>c.charCodeAt(0)&255)));
+    v.term.attachCustomKeyEventHandler(e=>{
+      if(e.type==='keydown'&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'&&v.term.hasSelection()){
+        if(navigator.clipboard?.writeText){e.preventDefault();copySelection(v);}
+        return false;
+      }
+      if(e.type==='keydown'&&e.key==='Escape'&&e.shiftKey){e.preventDefault();newButton.focus();return false;}
+      return true;
+    });
+    v.screen.addEventListener('pointerup',e=>{if(e.button===0)setTimeout(()=>{if(!stopped&&!v.dead)copySelection(v);},0);},{signal});
+    v.screen.addEventListener('paste',e=>{if(e.clipboardData){e.preventDefault();e.stopImmediatePropagation();paste(v,e.clipboardData.getData('text/plain'));}}, {capture:true,signal});
+    v.screen.addEventListener('contextmenu',async e=>{
+      if(e.shiftKey)return;e.preventDefault();e.stopImmediatePropagation();focused(tabId(v));v.term.focus();
+      try{paste(v,await navigator.clipboard.readText());}
+      catch{notify('浏览器未允许读取剪贴板。已聚焦 '+name(v.s)+'，请按 Ctrl+V 粘贴。');}
+    },{capture:true,signal});
+    poll(v);
+  }
+  function destroy(v) {
+    v.dead=true;clearTimeout(v.inputTimer);clearTimeout(v.readTimer);v.term?.dispose();
+    if(v.fileDialog?.open)v.fileDialog.close();
+    v.tab?.remove();v.pane.remove();
+  }
+  function discardView(id) {
+    const v=terminals.get(id);
+    if(!v)return;
+    destroy(v);terminals.delete(id);
+    descriptors=descriptors.filter(s=>s.id!==id);
+    visible=visible.filter(x=>x!==id);
+    if(zoom===id)zoom=null;
+    if(active===id)active=visible[0]||descriptors[0]?.id||null;
+    if(active&&!visible.includes(active))visible.push(active);
+  }
+  function askClose(id) {
+    const v=terminals.get(id);if(!v)return;
+    if(sharedId(v.s)){discardView(id);renderDesk();notify('已离开共享终端。连接仍保留，可从会话管理重新打开。');return;}
+    const body=el('p','','结束 '+name(v.s)+' 的远程终端及其中的交互程序？切换到其他页面可以保留连接。');
+    showModal(root,'结束终端',body,[['取消',d=>d.close()],['结束终端',async d=>{
+      if(d.dataset.submitting)return;
+      d.dataset.submitting='1';
+      try{await api('terminal.close',{id});if(stopped)return;d.close();discardView(id);renderDesk();}
+      catch(e){err(e);d.close();}
+    }]]);
+  }
+  function closeAll() {
+    const list=descriptors.filter(s=>!sharedId(s));
+    const body=el('p','','确认结束列表中的 '+list.length+' 个人工终端？其中的交互程序可能终止。');
+    showModal(root,'关闭全部终端',body,[['取消',d=>d.close()],['确认全部关闭',async d=>{
+      if(d.dataset.submitting)return;
+      d.dataset.submitting='1';
+      d.querySelectorAll('button').forEach(b=>b.disabled=true);
+      const failed=[];
+      for(const s of list) {
+        try {await api('terminal.close',{id:s.id});if(!stopped)discardView(s.id);}
+        catch(e){failed.push(name(s)+'：'+(e?.message||e));}
+      }
+      if(stopped)return;
+      d.close();renderDesk();
+      notify(failed.length?'部分终端未关闭。'+failed.join('；'):'人工终端已全部关闭。');
+    }]]);
+  }
+  function sessionMenu(id) {
+    const v=terminals.get(id);
+    if(!v)return;
+    const actions=el('div','et-q-list');
+    const d=showModal(root,'终端操作 · '+name(v.s),actions);
+    const item=(label,run)=>actions.append(btn(label,()=>{d.close();run();}));
+    if(sharedId(v.s)){item('离开共享终端',()=>askClose(id));return;}
+    item('复制会话',()=>openHost(v.s.hostId,v.s.identityId,true));
+    if(!live(v.s))item('重新连接（新终端）',()=>openHost(v.s.hostId,v.s.identityId,true));
+    item('结束此终端',()=>askClose(id));
+    item('关闭全部终端',closeAll);
+  }
+  function renderTree() {
+    tree.replaceChildren();const groups=new Map();
+    for (const h of snap.hosts) {
+      if(![h.name,h.address].join(' ').toLowerCase().includes(hostFilter))continue;
+      const group=h.envId||'';
+      if(!groups.has(group))groups.set(group,[]);groups.get(group).push(h);
+    }
+    for(const [envId,items] of groups) {
+      const details=el('details');details.open=true;
+      details.append(el('summary','',snap.environments?.find(e=>e.id===envId)?.name||envId||'未分组'));
+      for (const h of items) {
+        const b=btn(h.name,()=>chooseHost(h.id),'et-host');b.append(el('small','',h.address));details.append(b);
+      }
+      tree.append(details);
+    }
+    if(!groups.size)tree.append(el('p','et-muted',hostFilter?'没有匹配的主机':'尚未添加主机'));
+  }
+  async function openHost(hostId, identityId, forceNew=false) {
+    const h=host(hostId);if(!h||opening||stopped)return;
+    const oldSession=descriptors.find(s=>!sharedId(s)&&s.hostId===hostId&&s.identityId===identityId&&live(s));
+    if(oldSession&&!forceNew){activate(oldSession.id);return;}
+    opening=true;newButton.disabled=true;notify('正在连接 '+h.name+' …');
+    try {
+      const args={hostId,identityId,cols:80,rows:24};
+      let s;
+      try{s=await api('terminal.open',args);}
+      catch(error){
+        if(!['HOST_KEY_UNTRUSTED','HOST_KEY_MISMATCH'].includes(error?.code)||stopped)throw error;
+        const approved=await reviewHostKey(root,api,h,{connecting:true,signal});
+        if(!approved||stopped){notify('已取消连接');return;}
+        notify('正在连接 '+h.name+' …');
+        s=await api('terminal.open',args);
+      }
+      if(!s?.id)throw Error('服务器未返回终端编号');
+      if(stopped)return;
+      if(!terminals.has(s.id)){descriptors.push(s);terminals.set(s.id,view(s));}
+      activate(s.id);notify('');
+    }catch(e){err(e);}finally{opening=false;newButton.disabled=false;}
+  }
+  function chooseHost(hostId, identityId, forceNew=false) {
+    if(!snap.hosts.length){notify('请先在环境资产添加主机和登录账号。');return;}
+    const fixed=host(hostId);
+    if(fixed&&fixed.identities?.length===1&&!forceNew){openHost(hostId,fixed.identities[0].id);return;}
+    const form=el('div','et-form'),hs=el('select'),logins=el('select');
+    for(const h of snap.hosts)hs.add(new Option(h.name+' · '+h.address,h.id));
+    if(fixed)hs.value=fixed.id;
+    const fill=()=>{const h=host(hs.value); logins.replaceChildren();for(const i of h?.identities||[])logins.add(new Option(i.user,i.id));logins.value=Array.from(logins.options).some(o=>o.value===identityId)?identityId:h?.defaultIdentityId||logins.options[0]?.value||'';};
+    fill();hs.onchange=fill;
+    function field(label,control){const l=el('label','',label);l.append(control);form.append(l);}
+    field('节点',hs);field('登录账号',logins);
+    const fresh=el('input');fresh.type='checkbox';fresh.checked=!fixed||forceNew;
+    const line=el('label','et-check');line.append(fresh,document.createTextNode('新建独立终端'));form.append(line);
+    showModal(root,'打开终端',form,[['取消',d=>d.close()],['打开',d=>{
+      if(!logins.value){notify('请先为此主机配置登录账号');return;}
+      d.close();openHost(hs.value,logins.value,fresh.checked);
+    },'et-primary']]);
+  }
+  function quick(v) {
+    const h=host(v.s.hostId);const list=el('div','et-q-list');
+    const choices=(snap.shortcuts||[]).filter(q=>scopeMatches(q.scope,h));
+    const d=showModal(root,'快捷命令 · '+name(v.s),list);
+    for(const item of choices){
+      const b=btn('',()=>{if(!v.term)return;d.close();paste(v,item.command);});
+      b.append(el('strong','',item.name),el('code','',item.command));list.append(b);
+    }
+    if(!choices.length)list.append(el('p','et-muted','此主机暂无快捷命令。'));
+  }
+  function findOutput(v) {
+    const form=el('div','et-form'), query=el('input');query.placeholder='查找保留的终端输出';query.type='search';
+    const list=el('pre','et-hits');form.append(query,list);
+    const update=()=>{list.textContent='';if(!query.value||!v.term)return;const buf=v.term.buffer.active;let found=[];
+      for(let i=0;i<buf.length&&found.length<200;i++){
+        const line=buf.getLine(i)?.translateToString(true)||'';
+        if(line.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))found.push(line);
+      }
+      list.textContent=found.join('\n')||'没有匹配的输出';};
+    query.oninput=update;showModal(root,'查找输出 · '+name(v.s),form);query.focus();
+  }
+  async function files(v,switched=false) {
+    if(!v || v.dead || !live(v.s))return;
+    if(v.fileDialog?.open){v.fileDialog.focus();return;}
+    const profile=host(v.s.hostId)?.elevation;
+    const eligible=v.elevation?.phase==='verified'&&v.s.effectiveUser===profile?.user&&profile?.user!==user(v.s);
+    if(switched&&!eligible){notify('当前终端的切换身份尚未核验。');return;}
+    const target=switched?v.s.effectiveUser:user(v.s);
+    const wrap=el('div','et-files'), identity=el('p','et-file-identity'), above=el('div','et-pathbar');
+    const rows=el('div','et-entries'),result=setAttr(el('p','et-result'),'role','status');
+    const upload=el('input');upload.type='file';upload.hidden=true;
+    const address=el(switched?'input':'code');if(switched){address.type='text';address.setAttribute('aria-label','远端绝对路径');}
+    const auth=el('form','et-file-auth');auth.hidden=true;
+    const label=el('label','','文件认证密码'),password=el('input');password.type='password';password.autocomplete='off';
+    label.append(password);const submit=el('button','','验证身份');submit.type='submit';auth.append(label,submit);
+    const nodeName=host(v.s.hostId)?.name||v.s.hostName||v.s.hostId;
+    const dlg=showModal(root,'文件 · '+nodeName,wrap);v.fileDialog=dlg;
+    let dir=switched?'/':'.',handle=null,uid=null,sequence=0,uploading=false,opening=false;
+    const open=()=>dlg.open&&!stopped&&!v.dead;
+    const showPath=p=>{if(switched)address.value=p;else address.textContent=p==='.'?'~':'~/'+p;};
+    const join=name=>dir==='.'?name:dir==='/'?'/'+name:dir+'/'+name;
+    const parent=()=>dir.includes('/')?dir.slice(0,dir.lastIndexOf('/'))||(switched?'/':'.'):'.';
+    const goodName=n=>typeof n==='string'&&n!=='.'&&n!=='..'&&n.length>0&&!/[\x00-\x1f/]/.test(n);
+    const up=btn('上一级',()=>browse(parent()));
+    const go=btn('前往',()=>browse(address.value));go.hidden=!switched;
+    if(switched)address.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();browse(address.value);}};
+    const choose=btn('上传文件',()=>upload.click());
+    above.append(up,address,go,choose);wrap.append(identity,auth,above,rows,result,upload);
+    if(switched||eligible){
+      const change=btn(switched?'使用登录账号 '+user(v.s):'验证并使用 '+profile.user,()=>{
+        dlg.addEventListener('close',()=>{if(!stopped&&!v.dead)files(v,!switched);},{once:true});
+        dlg.close();
+      },'et-link');
+      identity.after(change);
+    }
+    above.hidden=switched;
+    identity.textContent=switched?'正在核验文件账号 '+target+'…':'文件使用登录账号 '+target;
+    const release=id=>api('files.close',{id:v.s.id,handle:id}).catch(()=>{});
+    dlg.addEventListener('close',()=>{
+      password.value='';
+      if(handle)release(handle);
+      handle=null;if(v.fileDialog===dlg)v.fileDialog=null;
+    },{once:true});
+    const checkIdentity=r=>{
+      if(r?.effectiveUser!==target||!Number.isSafeInteger(r.effectiveUid)||r.effectiveUid<0||
+         (target==='root')!==(r.effectiveUid===0) || (uid!==null && r.effectiveUid!==uid))
+        throw Error('无法核对文件账号，请关闭文件窗口后重新验证。');
+    };
+    const call=async(op,extra)=>{
+      if(!open() || (switched&&!handle))throw Error('文件会话已结束，请重新打开。');
+      const r=await api('files.'+op,{id:v.s.id,...(switched?{handle}:{}),...extra});
+      if(switched){
+        try{checkIdentity(r);}
+        catch(error){
+          if(handle)release(handle);
+          handle=null;uid=null;above.hidden=true;rows.replaceChildren();
+          identity.textContent='文件身份已失效，请关闭文件窗口后重新验证。';
+          throw error;
+        }
+      }
+      return r;
+    };
+    async function authenticate(secret) {
+      if(opening||!open())return;
+      opening=true;auth.hidden=true;password.value='';rows.replaceChildren();result.textContent='正在建立文件会话…';
+      let created,claimed=false;
+      try{
+        created=await api('files.open',{id:v.s.id,...(secret?{password:secret}:{})});
+        if(!open())return;
+        checkIdentity(created);
+        if(!created.handle || typeof created.home!=='string' || !created.home.startsWith('/'))throw Error('服务器未返回可核验的文件会话。');
+        handle=created.handle;claimed=true;uid=created.effectiveUid;dir=created.home;
+        identity.textContent='文件账号 '+target+' · 用户编号 '+uid+' · 主目录 '+created.home;
+        above.hidden=false;await browse(dir);
+      }catch(e){
+        if(!open())return;
+        result.textContent=e?.message||String(e);identity.textContent='文件账号 '+target+' 尚未验证';
+        if(e?.code==='FILE_PASSWORD_REQUIRED'){auth.hidden=false;password.focus();}
+        else rows.append(btn('重新验证',()=>authenticate()));
+      }finally{
+        if(created?.handle && !claimed)release(created.handle);
+        opening=false;
+      }
+    }
+    auth.onsubmit=e=>{e.preventDefault();if(password.value)authenticate(password.value);};
+    async function browse(next) {
+      if(!open())return;
+      if(switched&&(!next.startsWith('/')||next.split('/').includes('..'))){result.textContent='请输入绝对路径，例如 /var/log。';return;}
+      if(switched)next='/'+next.split('/').filter(part=>part&&part!=='.').join('/');
+      const seq=++sequence;showPath(next);
+      rows.replaceChildren();up.disabled=true;choose.disabled=true;result.textContent='正在读取目录…';
+      try {
+        const data=await call('list',{path:next});if(!open()||seq!==sequence)return;
+        const entries=Array.isArray(data)?data:data.entries;
+        if(!Array.isArray(entries))throw Error('服务器返回了无效的目录列表');
+        dir=next;showPath(dir);
+        for(const item of entries){
+          if(!goodName(item.name))continue;
+          const kind=item.kind||item.type,line=el('div','et-file-row'),nm=el('span','',item.name);
+          if(kind==='directory')line.append(btn(item.name+'/',()=>browse(join(item.name)),'et-link'));
+          else line.append(nm);
+          line.append(el('small','',kind==='file'?sizeText(item.size):kind==='directory'?'目录':'链接或其他'));
+          if(kind==='file')line.append(btn('下载',()=>download(join(item.name),item.name)));
+          rows.append(line);
+        }
+        result.textContent=rows.childElementCount?'':'目录为空';choose.disabled=uploading;
+      }catch(e){if(open()&&seq===sequence){result.textContent=e?.message||String(e);showPath(dir);rows.append(btn('重新读取',()=>browse(next)));}}
+      finally{if(open()&&seq===sequence)up.disabled=dir===(switched?'/':'.');}
+    }
+    async function download(remotePath,name) {
+      try{result.textContent='正在下载…';const r=await call('read',{path:remotePath});if(!open())return;
+        const url=URL.createObjectURL(new Blob([bytes(r.data)]));const a=el('a');a.href=url;a.download=name;wrap.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);result.textContent='已下载 '+name;}
+      catch(e){if(open())result.textContent=e?.message||String(e);}
+    }
+    upload.onchange=async()=>{
+      const f=upload.files[0];upload.value='';if(!f||uploading||!open())return;
+      if(f.size>LIMIT){result.textContent='单文件上限为 8 MiB';return;}
+      if(!goodName(f.name)){result.textContent='文件名不可用';return;}
+      const dest=join(f.name);uploading=true;choose.disabled=true;result.textContent='正在上传…';
+      try{await call('write',{path:dest,data:b64(new Uint8Array(await f.arrayBuffer()))});if(open()){await browse(dir);if(open())result.textContent='已上传 '+f.name;}}
+      catch(e){if(open())result.textContent=e?.message||String(e);}finally{uploading=false;if(open())choose.disabled=false;}
+    };
+    if(switched)await authenticate();else await browse(dir);
+  }
+  function teardown() {
+    if(stopped)return;stopped=true;scope.abort();clearTimeout(fitTimer);
+    observer.disconnect();
+    for(const v of terminals.values())destroy(v);
+    for(const d of root.querySelectorAll('dialog[open]'))d.close();
+    root.remove();
+  }
+  const observer=new ResizeObserver(scheduleFit);observer.observe(desk);
+  options.signal?.addEventListener('abort',teardown,{once:true});
+  if(options.signal?.aborted){teardown();return teardown;}
+  renderTree();
+  try{
+    const result=await api('terminal.list',{});if(stopped)return teardown;
+    const sessions=(Array.isArray(result)?result:result.sessions||[]).filter(live);
+    descriptors=sessions.filter(s=>!sharedId(s));
+    for(const s of descriptors)terminals.set(s.id,view(s));
+    const requested=options.sharedConnection||options.observeConnection||sharedId(sessions.find(s=>s.id===options.initialSessionId));
+    const savedConnections=old.shared||old.observations;
+    const watched=new Set([requested,...(Array.isArray(savedConnections)?savedConnections:[])].filter(Boolean));
+    const tabByConnection=new Map();
+    for(const id of watched){
+      const connection=snap.connections?.find(r=>(r.connectionId||r.id)===id);
+      if(!connection||!live(connection)||connection.online===false){if(id===requested)notify('共享连接已结束。');continue;}
+      try{
+        const attached=await api('terminal.attachManaged',{connectionId:id,cols:80,rows:24});
+        if(stopped)return teardown;
+        if(!attached?.id||sharedId(attached)!==id)throw Error('返回的终端与所选对话连接不匹配');
+        const chatLabel=connection.chatLabel||snap.chats?.find(c=>c.id===connection.chatId)?.label||connection.chatId;
+        const s={...attached,chatLabel,chatId:connection.chatId,hostName:connection.hostName};
+        descriptors.push(s);terminals.set(s.id,view(s));tabByConnection.set(id,s.id);
+      }catch(error){
+        if(stopped)return teardown;
+        if(id===requested)notify('共享终端未打开。'+(error?.message||error));
+      }
+    }
+    const rootId=id=>terminals.has(id)?id:null;
+    const restoreId=id=>rootId(id)||(typeof id==='string'&&/^(?:shared|observe):/.test(id)?tabByConnection.get(id.slice(id.indexOf(':')+1)):null);
+    active=tabByConnection.get(requested)||rootId(options.initialSessionId)||restoreId(old.active)||descriptors[0]?.id||null;
+    if(requested)pendingFocus=active;
+    visible=Array.isArray(old.visible)?[...new Set(old.visible.map(restoreId).filter(Boolean))].slice(0,2):[];
+    split=Number.isFinite(old.split)?Math.min(78,Math.max(22,old.split)):50;
+    changeLayout(LAYOUTS.some(([id])=>id===old.layout)?old.layout:'single');
+    if(options.initialHostId){
+      if(options.initialIdentityId)openHost(options.initialHostId,options.initialIdentityId);
+      else chooseHost(options.initialHostId);
+    }
+  }catch(e){if(!stopped){err(e);renderDesk();}}
+  return teardown;
+}

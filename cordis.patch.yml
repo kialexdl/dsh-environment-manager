@@ -1,0 +1,3 @@
+- insert:
+    - id: environment-manager
+      name: dsh-environment-manager

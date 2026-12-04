@@ -1,0 +1,7 @@
+The terminal emulator and fit addon are distributed locally under the MIT License.
+@xterm/xterm 6.0.0  https://www.npmjs.com/package/@xterm/xterm/v/6.0.0
+  xterm.mjs, xterm.css, xterm.LICENSE
+  npm dist.integrity sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==
+@xterm/addon-fit 0.11.0  https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0
+  fit.mjs (upstream lib/addon-fit.mjs), fit.LICENSE
+  npm dist.integrity sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==

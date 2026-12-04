@@ -1,0 +1,39 @@
+# 每行填写一项或多项免审批命令，多项之间用逗号分隔。
+# 用 "" 限定无参数调用。省略参数部分会匹配该程序的任意参数。
+# 删除对应条目即可取消该项豁免。保留空文件即可清空全部豁免。
+
+# 指定的网络和系统文件
+/usr/bin/cat /etc/resolv.conf, /bin/cat /etc/resolv.conf
+/usr/bin/cat /etc/hosts, /bin/cat /etc/hosts
+/usr/bin/cat /proc/net/dev, /bin/cat /proc/net/dev
+/usr/bin/cat /proc/net/route, /bin/cat /proc/net/route
+/usr/bin/cat /proc/net/ipv6_route, /bin/cat /proc/net/ipv6_route
+/usr/bin/cat /etc/os-release, /bin/cat /etc/os-release
+
+# 主机名、登录身份和工作目录
+/usr/bin/hostname "", /bin/hostname ""
+/usr/bin/whoami "", /bin/whoami ""
+/usr/bin/id "", /bin/id ""
+/usr/bin/id -[ugG], /bin/id -[ugG]
+/usr/bin/id -[ug]n, /bin/id -[ug]n
+/usr/bin/pwd "", /bin/pwd ""
+/usr/bin/pwd -P, /bin/pwd -P
+/usr/bin/uname "", /bin/uname ""
+/usr/bin/uname ^-[asnrvm]+$
+/bin/uname ^-[asnrvm]+$
+
+# 网卡、地址和路由。可指定地址族、显示方式和最长 15 个字符的接口名。
+/usr/sbin/ip ^(-[46] )?(addr|address|a|link|route|r)( (show|list))?( dev [A-Za-z0-9][A-Za-z0-9_.:-]{0,14})?$
+/sbin/ip ^(-[46] )?(addr|address|a|link|route|r)( (show|list))?( dev [A-Za-z0-9][A-Za-z0-9_.:-]{0,14})?$
+/usr/bin/ip ^(-[46] )?(addr|address|a|link|route|r)( (show|list))?( dev [A-Za-z0-9][A-Za-z0-9_.:-]{0,14})?$
+/bin/ip ^(-[46] )?(addr|address|a|link|route|r)( (show|list))?( dev [A-Za-z0-9][A-Za-z0-9_.:-]{0,14})?$
+
+# 磁盘、内存和运行时间
+/usr/bin/df "", /bin/df ""
+/usr/bin/df -[hHiT], /bin/df -[hHiT]
+/usr/bin/df -hT, /bin/df -hT
+/usr/bin/df -Th, /bin/df -Th
+/usr/bin/free "", /bin/free ""
+/usr/bin/free -[hkmg], /bin/free -[hkmg]
+/usr/bin/uptime "", /bin/uptime ""
+/usr/bin/uptime -[ps], /bin/uptime -[ps]
