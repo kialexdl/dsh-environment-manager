@@ -59,7 +59,13 @@ window.__ModuleLoader__.load({
         if(typeof d.showModal==='function')d.showModal();else d.setAttribute('open','');
         return ()=>{if(d.open && typeof d.close==='function')d.close();};
       },[row.id]);
-      const button=(label,action,disabled=false)=>el('button',{type:'button',disabled:busy||disabled,onClick:action},label);
+      const button=(label,action,disabled=false,primary=false)=>el('button',{type:'button',disabled:busy||disabled,onClick:action,style:{
+        font:'inherit',fontSize:13,fontWeight:500,padding:'6px 12px',borderRadius:8,cursor:busy||disabled?'default':'pointer',
+        opacity:busy||disabled?0.5:1,
+        border:primary?'1px solid var(--dsw-alias-brand-primary, currentColor)':'1px solid var(--dsw-alias-border-l3, currentColor)',
+        background:primary?'var(--dsw-alias-brand-primary, currentColor)':'var(--dsw-alias-bg-layer-1, transparent)',
+        color:primary?'var(--dsw-alias-label-primary-foreground, Canvas)':'var(--dsw-alias-label-primary, inherit)'
+      }},label);
       const choose=async (allow,{scope=false,rememberCommand=false}={})=>{
         if(busy)return;setBusy(true);setError('');
         try {
@@ -87,20 +93,20 @@ window.__ModuleLoader__.load({
       if(offer)facts.push(['免审规则文件',offer.configFile]);
       if(offer?.allCommands)facts.push(['免审范围',offer.openAll?'含 ALL：全部命令与应答（未排除项）':'含 ALL：仅可静态核对的命令']);
       const scopeHint=offer?.openAll?'当前文件包含不限参数的 ALL，覆盖全部未排除命令与应答。':offer?.allCommands?'当前文件包含 ALL，仅覆盖可静态核对的命令。':'';
-      return el('dialog',{ref,onCancel:e=>{e.preventDefault();later();},style:{color:'var(--dsw-alias-label-primary, CanvasText)',background:'var(--dsw-alias-bg-layer-2, Canvas)',border:'1px solid var(--dsw-alias-border-l3, currentColor)',borderRadius:8,padding:20,maxWidth:'min(90vw, 540px)',maxHeight:'85vh',overflow:'auto'}},
-        el('h3',null,input?'向当前程序发送这次应答？':plan?'允许此命令组？':connection?'允许此对话接入节点？':switching?'在共享终端切换用户？':'允许执行这条命令？'),el('dl',{style:{display:'grid',gridTemplateColumns:'6em minmax(0, 1fr)',gap:'6px 10px'}},
-          ...facts.flatMap(([k,v])=>[el('dt',{key:k},k),el('dd',{key:k+'v',style:{margin:0,overflowWrap:'anywhere',whiteSpace:'pre-wrap'}},v)])),
+      return el('dialog',{ref,onCancel:e=>{e.preventDefault();later();},style:{color:'var(--dsw-alias-label-primary, CanvasText)',background:'var(--dsw-alias-bg-layer-1, Canvas)',border:'1px solid var(--dsw-alias-border-l3, currentColor)',borderRadius:12,padding:20,maxWidth:'min(90vw, 560px)',maxHeight:'85vh',overflow:'auto'}},
+        el('h3',{style:{margin:'0 0 12px',fontSize:16,fontWeight:600}},input?'向当前程序发送这次应答？':plan?'允许此命令组？':connection?'允许此对话接入节点？':switching?'在共享终端切换用户？':'允许执行这条命令？'),el('dl',{style:{display:'grid',gridTemplateColumns:'6.5em minmax(0, 1fr)',gap:'6px 10px',fontSize:13}},
+          ...facts.flatMap(([k,v])=>[el('dt',{key:k,style:{color:'var(--dsw-alias-label-secondary, inherit)'}},k),el('dd',{key:k+'v',style:{margin:0,overflowWrap:'anywhere',whiteSpace:'pre-wrap'}},v)])),
         plan&&el('ol',{'aria-label':'待授权的命令',style:{paddingInlineStart:'2em'}},...(row.commands||[]).map((command,i)=>
-          el('li',{key:i},el('pre',{style:{margin:'4px 0',whiteSpace:'pre-wrap',overflowWrap:'anywhere',unicodeBidi:'plaintext'}},command)))),
-        rootOption&&el('label',{style:{display:'block',overflowWrap:'anywhere'}},
+          el('li',{key:i},el('pre',{style:{margin:'4px 0',padding:'6px 8px',borderRadius:6,background:'var(--dsw-alias-bg-module-platform, transparent)',whiteSpace:'pre-wrap',overflowWrap:'anywhere',unicodeBidi:'plaintext'}},command)))),
+        rootOption&&el('label',{style:{display:'block',overflowWrap:'anywhere',margin:'10px 0'}},
           el('input',{type:'checkbox',disabled:busy,checked:includeRoot,onChange:event=>setIncludeRoot(event.target.checked)}),
           ' 允许切换到管理员，并以该身份使用免审规则（'+offer.rootCommand+'）'),
-        el('p',null,plan?'批准后 5 分钟内，本对话可在此终端按顺序各执行一次。':offer?'按配置授权后，本对话中匹配文件规则的命令免逐条审批。'+scopeHint+'黑白名单和强制审批规则仍生效，可在「命令与策略 → 命令策略」核对文件位置。':connection?'本次授权允许该对话连接并请求执行命令。':canRemember?'本次确认用于执行所示命令；选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。':row.reason),
-        error&&el('p',{role:'alert'},error),el('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+        el('p',{style:{fontSize:12.5,color:'var(--dsw-alias-label-secondary, inherit)'}},plan?'批准后 5 分钟内，本对话可在此终端按顺序各执行一次。':offer?'按配置授权后，本对话中匹配文件规则的命令免逐条审批。'+scopeHint+'黑白名单和强制审批规则仍生效，可在「治理与配置 → 命令策略」核对文件位置。':connection?'本次授权允许该对话连接并请求执行命令。':canRemember?'本次确认用于执行所示命令；选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。':row.reason),
+        error&&el('p',{role:'alert',style:{color:'var(--dsw-alias-state-error-primary, #f47676)'}},error),el('div',{style:{display:'flex',gap:8,flexWrap:'wrap',justifyContent:'flex-end',marginTop:14,paddingTop:12,borderTop:'1px solid var(--dsw-alias-border-l2, transparent)'}},
           button('稍后处理',later),button('拒绝',()=>choose(false)),
-          button(input?'发送本次应答':plan?'允许此命令组':connection?(offer?'仅允许接入节点':'允许此对话接入'):switching?'仅允许本次切换':'仅允许本次执行',()=>choose(true),plan&&!(row.commands?.length>=2)),
-          canRemember&&button('本会话允许此命令',()=>choose(true,{rememberCommand:true})),
-          offer&&button((connection?'允许接入并按配置免审':'按配置免审')+(includeRoot?'（含管理员）':''),()=>choose(true,{scope:true}),needsRoot&&!includeRoot)));
+          button(input?'发送本次应答':plan?'允许此命令组':connection?(offer?'仅允许接入节点':'允许此对话接入'):switching?'仅允许本次切换':'仅允许本次执行',()=>choose(true),plan&&!(row.commands?.length>=2),!offer&&!canRemember),
+          canRemember&&button('本会话允许此命令',()=>choose(true,{rememberCommand:true}),false,!offer),
+          offer&&button((connection?'允许接入并按配置免审':'按配置免审')+(includeRoot?'（含管理员）':''),()=>choose(true,{scope:true}),needsRoot&&!includeRoot,true)));
     }
     const mountedHeaders=new Set();
     function useCommandSubmission(sessionId) {

@@ -21,7 +21,7 @@ function mount(host) {
     disconnect() { refresh = null; }
   }
   runInNewContext(script, {window, document:{documentElement:root}, MutationObserver, Event});
-  return {root,tokens,changes,lifecycle,refresh:()=>refresh?.()};
+  return {window,root,tokens,changes,lifecycle,refresh:()=>refresh?.()};
 }
 
 test('standalone and an uninitialized host start dark', () => {
@@ -31,13 +31,19 @@ test('standalone and an uninitialized host start dark', () => {
 
 test('embedded console follows the resolved DSH palette and live color overrides', () => {
   const theme = {colorScheme:'light'}, color = '--dsw-alias-bg-layer-1';
-  const overrides = new Map([[color,'#fbf9f7']]);
+  const overrides = new Map([
+    [color,'#fbf9f7'],
+    ['--dsw-specific-sidebar-fill','#f5f5f5'],
+    ['--dsw-alias-brand-primary','#111111'],
+  ]);
   const host = {documentElement:{style:theme,getAttribute:()=> 'system'},
     body:{hasAttribute:()=>false},
     defaultView:{getComputedStyle:()=>({getPropertyValue:key=>overrides.get(key)||''})}};
   const page = mount(host);
   assert.equal(page.root.dataset.theme,'light');
   assert.equal(page.tokens.get(color),'#fbf9f7');
+  assert.equal(page.tokens.get('--dsw-specific-sidebar-fill'),'#f5f5f5');
+  assert.equal(page.tokens.get('--dsw-alias-brand-primary'),'#111111');
   theme.colorScheme = 'dark';
   overrides.set(color,'#171c20');
   page.refresh();
@@ -53,4 +59,17 @@ test('embedded console follows the resolved DSH palette and live color overrides
   assert.equal(page.root.dataset.theme,'dark');
   page.lifecycle.get('pageshow')();
   assert.equal(page.root.dataset.theme,'light');
+});
+
+test('standalone __dshEnvTheme toggles dark and light modes cleanly', () => {
+  const page = mount();
+  const api = page.window.__dshEnvTheme;
+  assert.ok(api);
+  assert.equal(api.embedded, false);
+  assert.equal(api.current(), 'dark');
+  assert.equal(api.toggle(), 'light');
+  assert.equal(page.root.dataset.theme, 'light');
+  assert.equal(api.toggle(), 'dark');
+  assert.equal(page.root.dataset.theme, 'dark');
+  assert.deepEqual(page.changes, ['dark', 'light', 'dark']);
 });

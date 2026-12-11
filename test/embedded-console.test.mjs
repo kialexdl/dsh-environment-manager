@@ -106,6 +106,12 @@ test('0.2.3 embedded console admits verified desktop session and blocks invalid,
     assert.equal(page.status, 200);
     assert.equal(page.body.includes(secret), false, 'desktop secret must never appear in page output');
 
+    const paletteAsset = await request('GET', OWNER_CONSOLE + 'palette.js');
+    assert.equal(paletteAsset.status, 200);
+    assert.match(paletteAsset.headers['Content-Type'], /text\/javascript/);
+    assert.match(paletteAsset.headers['Content-Security-Policy'], /script-src 'self'/);
+    assert.match(paletteAsset.body, /createCommandPalette/);
+
     const post = await request('POST', OWNER_CONSOLE + 'api');
     assert.equal(post.status, 200);
     assert.deepEqual(JSON.parse(post.body), { ok: true, result: 'snapshot' });
@@ -132,9 +138,10 @@ test('0.2.3 embedded console admits verified desktop session and blocks invalid,
       assert.equal(res.body.includes(secret), false, 'desktop secret must never leak into error response');
     }
 
-    // Revoked peer rejected
+    // Revoked peer rejected for both HTML and static JS assets
     desktopController.abort();
     assert.equal((await request('GET', OWNER_CONSOLE)).status, 403);
+    assert.equal((await request('GET', OWNER_CONSOLE + 'palette.js')).status, 403);
   } finally { stop(); }
 });
 

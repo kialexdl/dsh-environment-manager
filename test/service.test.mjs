@@ -1101,3 +1101,38 @@ test('first-use trust is not saved if ownership policy changes during fingerprin
   assert.equal(s.store.getHost(target.hostId).hostKey,'');
   assert.equal(s.transport.listAI().length,0);
 });
+
+test('policy.check returns additive settings and exemption breakdown for policy sandbox',async t=>{
+  const s=await fixture(t,{initialExemptions:'ALL\n!/usr/bin/rm\n'});
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:['reboot'],requireApproval:['systemctl restart'],aiReviewEnabled:true}});
+
+  const okAll=await s.human('policy.check',{hostId:'a',command:'ls -la /tmp'});
+  assert.equal(okAll.allowed,true);
+  assert.equal(okAll.approval.required,false);
+  assert.equal(okAll.settings.aiReviewEnabled,true);
+  assert.equal(okAll.settings.forceAllApproval,false);
+  assert.equal(okAll.exemption.status,'active');
+  assert.equal(okAll.exemption.all,true);
+  assert.equal(okAll.exemption.openAll,true);
+  assert.equal(okAll.exemption.matched,true);
+  assert.equal(okAll.exemption.wholeCommand,true);
+  assert.equal(okAll.exemption.excluded,false);
+  assert.equal(okAll.exemption.canRemember,false);
+
+  const excluded=await s.human('policy.check',{hostId:'a',command:'rm -rf /tmp/demo'});
+  assert.equal(excluded.allowed,true);
+  assert.equal(excluded.approval.required,false);
+  assert.equal(excluded.exemption.matched,false);
+  assert.equal(excluded.exemption.excluded,true);
+  assert.equal(excluded.exemption.canRemember,true);
+
+  const forced=await s.human('policy.check',{hostId:'a',command:'systemctl restart nginx'});
+  assert.equal(forced.allowed,true);
+  assert.equal(forced.approval.required,true);
+  assert.equal(forced.exemption.canRemember,false);
+
+  const denied=await s.human('policy.check',{hostId:'a',command:'reboot'});
+  assert.equal(denied.allowed,false);
+  assert.equal(denied.exemption.canRemember,false);
+});
+

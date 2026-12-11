@@ -1,792 +1,1957 @@
-import {openSourceImport} from './source-import.js';
-export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const e=escapeHtml;
-const arr=v=>Array.isArray(v)?v:[];
-const matches=(ids,id)=>ids.find(x=>x.id===id);
-const label=(rows,id)=>matches(arr(rows),id)?.name || id || '—';
-const formValues=form=>Object.fromEntries(new FormData(form).entries());
-const lines=v=>String(v??'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-const field=(title,control,note='')=>'<label class="de-field"><span>'+e(title)+'</span>'+control+(note?'<small>'+e(note)+'</small>':'')+'</label>';
-const input=(name,value='',extra='')=>'<input name="'+name+'" value="'+e(value)+'" '+extra+'>';
-const opt=(value,text,selected)=>'<option value="'+e(value)+'"'+(value===selected?' selected':'')+'>'+e(text)+'</option>';
-const select=(name,pairs,selected,extra='')=>'<select name="'+name+'" '+extra+'>'+pairs.map(([v,t])=>opt(v,t,selected)).join('')+'</select>';
-const options=rows=>arr(rows).map(r=>[r.id,r.name || r.id]);
-const textarea=(name,value='',extra='')=>'<textarea name="'+name+'" '+extra+'>'+e(value)+'</textarea>';
-const action=(id,text,style='')=>'<button type="button" data-action="'+id+'" class="de-btn '+style+'">'+e(text)+'</button>';
-const link=(id,key,text)=>'<button type="button" class="de-link" data-row-action="'+id+'" data-key="'+e(key)+'">'+e(text)+'</button>';
-const table=(heads,rows,empty)=>rows.length?'<div class="de-table-wrap"><table class="de-table"><thead><tr>'+heads.map(h=>'<th>'+e(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<div class="de-box de-empty">'+e(empty)+'</div>';
-const head=(title,actions='')=>'<header class="de-title"><h1>'+e(title)+'</h1><div class="de-actions">'+actions+'</div></header>';
-const formFoot=(text='保存')=>'<div class="de-form-foot"><button type="button" class="de-btn" data-cancel>取消</button><button class="de-btn de-primary" type="submit">'+e(text)+'</button></div>';
-const dateText=value=>{if(!value)return '—';const date=new Date(value);return Number.isNaN(+date)?String(value):date.toLocaleString('zh-CN',{hour12:false});};
-const modes={ask:'按会话询问',all:'全部授权',deny:'禁止调用'};
-const modesInfo={ask:'每个对话首次接入时确认一次。后续连接和重连沿用获准的账号清单。',all:'已绑定工作区内有访问资格的对话可以使用默认账号。其他账号分别申请。',deny:'拒绝智能助手调用这台节点，并关闭已有的受管连接。人工终端仍然可用。'};
-function saveFile(text,name,type) {
-  const url=URL.createObjectURL(new Blob([text],{type}));
-  const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
+import { openSourceImport } from './source-import.js';
+
+export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+
+const e = escapeHtml;
+const arr = v => Array.isArray(v) ? v : [];
+const matches = (rows, id) => arr(rows).find(x => x.id === id);
+const label = (rows, id) => matches(rows, id)?.name || id || '—';
+const formValues = form => Object.fromEntries(new FormData(form).entries());
+const lines = v => String(v ?? '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+const field = (title, control, note = '') =>
+  '<label class="de-field"><span>' + e(title) + '</span>' + control + (note ? '<small>' + e(note) + '</small>' : '') + '</label>';
+const input = (name, value = '', extra = '') => '<input name="' + name + '" value="' + e(value) + '" ' + extra + '>';
+const opt = (value, text, selected) => '<option value="' + e(value) + '"' + (value === selected ? ' selected' : '') + '>' + e(text) + '</option>';
+const select = (name, pairs, selected, extra = '') =>
+  '<select name="' + name + '" ' + extra + '>' + pairs.map(([v, t]) => opt(v, t, selected)).join('') + '</select>';
+const options = rows => arr(rows).map(r => [r.id, r.name || r.id]);
+const textarea = (name, value = '', extra = '') => '<textarea name="' + name + '" ' + extra + '>' + e(value) + '</textarea>';
+const action = (id, text, style = '') => '<button type="button" data-action="' + id + '" class="de-btn ' + style + '">' + e(text) + '</button>';
+const link = (id, key, text, extraClass = '') =>
+  '<button type="button" class="de-link ' + extraClass + '" data-row-action="' + id + '" data-key="' + e(key) + '">' + e(text) + '</button>';
+const table = (heads, rows, empty) => rows.length
+  ? '<div class="de-table-wrap"><table class="de-table"><thead><tr>' + heads.map(h => '<th>' + e(h) + '</th>').join('') +
+    '</tr></thead><tbody>' + rows.map(cells => '<tr>' + cells.map(cell => '<td>' + cell + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>'
+  : '<div class="de-box de-empty">' + e(empty) + '</div>';
+const head = (title, subtitle = '', actions = '') =>
+  '<header class="de-title"><div class="de-title-block"><h1>' + e(title) + '</h1>' +
+  (subtitle ? '<p class="de-subtitle">' + e(subtitle) + '</p>' : '') +
+  '</div><div class="de-actions">' + actions + '</div></header>';
+const formFoot = (text = '保存') =>
+  '<div class="de-form-foot"><button type="button" class="de-btn" data-cancel>取消</button><button class="de-btn de-primary" type="submit">' + e(text) + '</button></div>';
+const dateText = value => {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(+date) ? String(value) : date.toLocaleString('zh-CN', { hour12: false });
+};
+const countdownText = expiresAt => {
+  if (!expiresAt) return '无期限';
+  const raw = typeof expiresAt === 'number' ? expiresAt : (/^\d+$/.test(String(expiresAt).trim()) ? Number(expiresAt) : new Date(expiresAt).getTime());
+  const diff = raw - Date.now();
+  if (Number.isNaN(diff)) return '—';
+  if (diff <= 0) return '即将过期';
+  const sec = Math.floor(diff / 1000);
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return min > 0 ? min + ' 分 ' + String(rem).padStart(2, '0') + ' 秒' : rem + ' 秒';
+};
+
+const modes = { ask: '按会话询问', all: '全部授权', deny: '禁止调用' };
+const modesInfo = {
+  ask: '每个对话首次接入时确认一次。后续连接和重连沿用获准的账号清单。',
+  all: '已绑定工作区内有访问资格的对话可以使用默认账号。其他账号分别申请。',
+  deny: '拒绝智能助手调用这台节点，并关闭已有的受管连接。人工终端仍然可用。'
+};
+
+function saveFile(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
 async function readB64(file) {
-  const bytes=new Uint8Array(await file.arrayBuffer()); let result='';
-  for(let n=0;n<bytes.length;n+=32768)result+=String.fromCharCode(...bytes.subarray(n,n+32768));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let result = '';
+  for (let n = 0; n < bytes.length; n += 32768) result += String.fromCharCode(...bytes.subarray(n, n + 32768));
   return btoa(result);
 }
 
 // The observation ticket belongs to one server handshake. Refresh replaces the
 // displayed ticket and both fingerprints together, so a click cannot mix them.
-export function reviewHostKey(anchor, api, host, {connecting=false, signal}={}) {
+export function reviewHostKey(anchor, api, host, { connecting = false, signal } = {}) {
   if (signal?.aborted || !anchor.isConnected) return Promise.resolve(false);
-  const d=document.createElement('dialog');
-  d.className='de-dialog de-key-dialog';
-  d.setAttribute('aria-label','核对主机密钥');
-  d.innerHTML='<header><h2>核对主机密钥</h2><button type="button" data-dismiss aria-label="关闭">×</button></header>'+
-    '<div class="de-dialog-body"><p data-target></p><div data-key-info aria-live="polite"></div>'+
-    '<p role="alert" class="de-error-text" hidden></p><div class="de-form-foot">'+
-    '<button type="button" class="de-btn" data-refresh>重新获取</button>'+
-    '<button type="button" class="de-btn" data-cancel autofocus>取消</button>'+
+  const d = document.createElement('dialog');
+  d.className = 'de-dialog de-key-dialog';
+  d.setAttribute('aria-label', '核对主机密钥');
+  d.innerHTML =
+    '<header><h2>核对主机密钥</h2><button type="button" data-dismiss aria-label="关闭">×</button></header>' +
+    '<div class="de-dialog-body"><p data-target></p><div data-key-info aria-live="polite"></div>' +
+    '<p role="alert" class="de-error-text" hidden></p><div class="de-form-foot">' +
+    '<button type="button" class="de-btn" data-refresh>重新获取</button>' +
+    '<button type="button" class="de-btn" data-cancel autofocus>取消</button>' +
     '<button type="button" class="de-btn de-primary" data-confirm hidden></button></div></div>';
-  const pick=attr=>d.querySelector(attr), title=pick('h2'), info=pick('[data-key-info]'), alert=pick('[role=alert]');
-  const cancel=pick('[data-cancel]'), dismiss=pick('[data-dismiss]'), retry=pick('[data-refresh]'), accept=pick('[data-confirm]');
-  const target=pick('[data-target]');
-  target.textContent=host.name+' · '+host.address+':'+host.port;
-  anchor.append(d);d.showModal();
-  return new Promise(resolve=>{
-    let observation=null,saving=false,finished=false;
-    const finish=ok=>{
-      if(finished)return;
-      finished=true;signal?.removeEventListener('abort',abort);if(d.open)d.close();d.remove();resolve(ok);
+
+  const pick = attr => d.querySelector(attr);
+  const title = pick('h2');
+  const info = pick('[data-key-info]');
+  const alert = pick('[role=alert]');
+  const cancel = pick('[data-cancel]');
+  const dismiss = pick('[data-dismiss]');
+  const retry = pick('[data-refresh]');
+  const accept = pick('[data-confirm]');
+  const target = pick('[data-target]');
+  target.textContent = host.name + ' · ' + host.address + ':' + host.port;
+  anchor.append(d);
+  d.showModal();
+
+  return new Promise(resolve => {
+    let observation = null;
+    let saving = false;
+    let finished = false;
+    const finish = ok => {
+      if (finished) return;
+      finished = true;
+      signal?.removeEventListener('abort', abort);
+      if (d.open) d.close();
+      d.remove();
+      resolve(ok);
     };
-    const abort=()=>finish(false);
-    signal?.addEventListener('abort',abort,{once:true});
-    d.addEventListener('cancel',event=>{event.preventDefault();if(!saving)finish(false);});
-    d.addEventListener('close',()=>finish(false),{once:true});
-    cancel.onclick=dismiss.onclick=()=>{if(!saving)finish(false);};
-    function fingerprint(label,value) {
-      const caption=document.createElement('div'),code=document.createElement('pre');
-      caption.className='de-note';caption.textContent=label;code.textContent=value;info.append(caption,code);
+    const abort = () => finish(false);
+    signal?.addEventListener('abort', abort, { once: true });
+    d.addEventListener('cancel', event => { event.preventDefault(); if (!saving) finish(false); });
+    d.addEventListener('close', () => finish(false), { once: true });
+    cancel.onclick = dismiss.onclick = () => { if (!saving) finish(false); };
+
+    function fingerprint(captionText, value) {
+      const caption = document.createElement('div');
+      const code = document.createElement('pre');
+      caption.className = 'de-note';
+      caption.textContent = captionText;
+      code.textContent = value;
+      info.append(caption, code);
     }
-    async function inspect(){
-      if(saving||finished)return;
-      observation=null;alert.hidden=true;retry.disabled=true;accept.hidden=true;info.textContent='正在读取服务器公钥…';
-      try{
-        const result=await api('host.key.inspect',{hostId:host.id});
-        if(finished)return;
-        if(!result || result.hostId!==host.id || !['new','changed','matches'].includes(result.status) || !result.fingerprint ||
-          (result.status!=='matches'&&!result.ticket))throw Error('服务未返回可核对的主机指纹，请重新获取。');
-        observation=result;
-        const changed=result.status==='changed', matches=result.status==='matches';
-        title.textContent=changed?'主机密钥已变化':matches?'主机密钥一致':'首次确认主机密钥';
-        target.textContent=result.hostName+' · '+result.address+':'+result.port;
+
+    async function inspect() {
+      if (saving || finished) return;
+      observation = null;
+      alert.hidden = true;
+      retry.disabled = true;
+      accept.hidden = true;
+      info.textContent = '正在读取服务器公钥…';
+      try {
+        const result = await api('host.key.inspect', { hostId: host.id });
+        if (finished) return;
+        if (!result || result.hostId !== host.id || !['new', 'changed', 'matches'].includes(result.status) || !result.fingerprint ||
+          (result.status !== 'matches' && !result.ticket)) {
+          throw Error('服务未返回可核对的主机指纹，请重新获取。');
+        }
+        observation = result;
+        const changed = result.status === 'changed';
+        const exactMatch = result.status === 'matches';
+        title.textContent = changed ? '主机密钥已变化' : exactMatch ? '主机密钥一致' : '首次确认主机密钥';
+        target.textContent = result.hostName + ' · ' + result.address + ':' + result.port;
         info.replaceChildren();
-        const note=document.createElement('p');
-        note.textContent=changed?'已暂停登录。请与管理员或服务器控制台核对新指纹，确认是预期的密钥更换后再更新。':
-          matches?'服务器当前指纹与保存记录一致。':'首次连接此主机。请与管理员或服务器控制台核对指纹，确认后保存。';
+        const note = document.createElement('p');
+        note.textContent = changed
+          ? '已暂停登录。请与管理员或服务器控制台核对新指纹，确认是预期的密钥更换后再更新。'
+          : exactMatch
+            ? '服务器当前指纹与保存记录一致。'
+            : '首次连接此主机。请与管理员或服务器控制台核对指纹，确认后保存。';
         info.append(note);
-        if(changed)fingerprint('原已保存指纹',result.previousFingerprint);
-        fingerprint('服务器当前指纹'+(result.algorithm?' · '+result.algorithm:''),result.fingerprint);
-        cancel.textContent=matches&&!connecting?'完成':'取消';
-        accept.hidden=matches&&!connecting;
-        accept.textContent=matches?'继续连接':changed?(connecting?'更新指纹并连接':'更新可信指纹'):(connecting?'信任并连接':'保存可信指纹');
-      } catch(error){
-        if(!finished){info.textContent='';alert.textContent=error?.message||'无法读取服务器公钥';alert.hidden=false;}
-      } finally {if(!finished)retry.disabled=false;}
+        if (changed) fingerprint('原已保存指纹', result.previousFingerprint);
+        fingerprint('服务器当前指纹' + (result.algorithm ? ' · ' + result.algorithm : ''), result.fingerprint);
+        cancel.textContent = exactMatch && !connecting ? '完成' : '取消';
+        accept.hidden = exactMatch && !connecting;
+        accept.textContent = exactMatch
+          ? '继续连接'
+          : changed
+            ? (connecting ? '更新指纹并连接' : '更新可信指纹')
+            : (connecting ? '信任并连接' : '保存可信指纹');
+      } catch (error) {
+        if (!finished) {
+          info.textContent = '';
+          alert.textContent = error?.message || '无法读取服务器公钥';
+          alert.hidden = false;
+        }
+      } finally {
+        if (!finished) retry.disabled = false;
+      }
     }
-    accept.onclick=async()=>{
-      if(!observation||saving||finished)return;
-      if(observation.status==='matches'){finish(true);return;}
-      saving=true;alert.hidden=true;accept.disabled=retry.disabled=cancel.disabled=dismiss.disabled=true;
-      try{
-        await api('host.key.confirm',{hostId:host.id,ticket:observation.ticket});
+
+    accept.onclick = async () => {
+      if (!observation || saving || finished) return;
+      if (observation.status === 'matches') { finish(true); return; }
+      saving = true;
+      alert.hidden = true;
+      accept.disabled = retry.disabled = cancel.disabled = dismiss.disabled = true;
+      try {
+        await api('host.key.confirm', { hostId: host.id, ticket: observation.ticket });
         finish(true);
-      }catch(error){
-        if(finished)return;
-        observation=null;accept.hidden=true;alert.textContent=(error?.message||'指纹未能保存')+' 请重新获取并核对。';alert.hidden=false;
-      }finally{saving=false;accept.disabled=retry.disabled=cancel.disabled=dismiss.disabled=false;}
+      } catch (error) {
+        if (finished) return;
+        observation = null;
+        accept.hidden = true;
+        alert.textContent = (error?.message || '指纹未能保存') + ' 请重新获取并核对。';
+        alert.hidden = false;
+      } finally {
+        saving = false;
+        accept.disabled = retry.disabled = cancel.disabled = dismiss.disabled = false;
+      }
     };
-    retry.onclick=inspect;
-    if(signal?.aborted)abort();else inspect();
+    retry.onclick = inspect;
+    if (signal?.aborted) abort(); else inspect();
   });
 }
 
-export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feedback,report,getViewSignal}) {
-  function data(){return getData();}
-  function host(id){return matches(arr(data().hosts),id);}
-  function chatName(row){return row.chatLabel || arr(data().chats).find(c=>c.id===(row.chatId||row.chat))?.label || row.chatId || row.chat || '—';}
-  function scopeOptions(){return [['global','全局'],...arr(data().environments).map(x=>['env:'+x.id,'环境 · '+x.name]),...arr(data().hosts).map(x=>['host:'+x.id,'主机 · '+x.name])];}
-  function targetBody(row){return {chatId:row.chatId||row.chat,hostId:row.hostId,identityId:row.identityId};}
-  function safely(fn){try{Promise.resolve(fn()).catch(report);}catch(ex){report(ex);}}
-  function on(parent,actionName,fn){const b=parent.querySelector('[data-action="'+actionName+'"]');if(b)b.onclick=()=>safely(fn);}
-  function rows(parent,handlers){parent.querySelectorAll('[data-row-action]').forEach(b=>b.onclick=()=>safely(()=>handlers[b.dataset.rowAction]?.(b.dataset.key)));}
-  function bindForm(title,content,submit,callback,wide=false) {
-    const body=dialog(title,'<form>'+content+'<div class="de-error-text" role="alert" hidden></div>'+formFoot(submit)+'</form>',wide);
-    const form=body.querySelector('form'),error=form.querySelector('[role=alert]'),button=form.querySelector('[type=submit]');
-    form.querySelector('[data-cancel]').onclick=closeDialog;
-    form.onsubmit=async event=>{
-      event.preventDefault(); if(button.disabled || !form.reportValidity())return;
-      button.disabled=true; error.hidden=true;
-      try {await callback(formValues(form),form);}
-      catch(ex){error.hidden=false;error.textContent=ex?.message||String(ex);}
-      finally{button.disabled=false;}
+export function createAdmin({ main, getData, getScope, setScope, api, dialog, closeDialog, go, refresh, feedback, report, getViewSignal }) {
+  function data() { return getData(); }
+  function scope() { return getScope?.() || ''; }
+  function host(id) { return matches(arr(data().hosts), id); }
+  function chatName(row) {
+    return row.chatLabel || arr(data().chats).find(c => c.id === (row.chatId || row.chat))?.label || row.chatId || row.chat || '—';
+  }
+  function scopeOptions() {
+    return [
+      ['global', '全局'],
+      ...arr(data().environments).map(x => ['env:' + x.id, '环境 · ' + x.name]),
+      ...arr(data().hosts).map(x => ['host:' + x.id, '主机 · ' + x.name])
+    ];
+  }
+  function targetBody(row) { return { chatId: row.chatId || row.chat, hostId: row.hostId, identityId: row.identityId }; }
+  function safely(fn) { try { Promise.resolve(fn()).catch(report); } catch (ex) { report(ex); } }
+  function on(parent, actionName, fn) {
+    const b = parent.querySelector('[data-action="' + actionName + '"]');
+    if (b) b.onclick = () => safely(fn);
+  }
+  function rows(parent, handlers) {
+    parent.querySelectorAll('[data-row-action]').forEach(b => {
+      b.onclick = () => safely(() => handlers[b.dataset.rowAction]?.(b.dataset.key));
+    });
+  }
+  function bindForm(title, content, submit, callback, wide = false) {
+    const body = dialog(title, '<form>' + content + '<div class="de-error-text" role="alert" hidden></div>' + formFoot(submit) + '</form>', wide);
+    const form = body.querySelector('form');
+    const error = form.querySelector('[role=alert]');
+    const button = form.querySelector('[type=submit]');
+    form.querySelector('[data-cancel]').onclick = closeDialog;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (button.disabled || !form.reportValidity()) return;
+      button.disabled = true;
+      error.hidden = true;
+      try { await callback(formValues(form), form); }
+      catch (ex) { error.hidden = false; error.textContent = ex?.message || String(ex); }
+      finally { button.disabled = false; }
     };
     return body;
   }
-  async function saved(message) {closeDialog();await refresh();if(message)feedback(message);}
-  function confirm(title,description,button,fn){bindForm(title,'<p>'+e(description)+'</p>',button,fn);}
-  let envFilter='',query='',commandTab='quick',policyScope='global',sessionTab='ai';
-  const navTabs=(pairs,selected)=>'<div class="de-tabs" role="tablist">'+pairs.map(([id,name])=>'<button type="button" role="tab" data-tab="'+id+'" aria-selected="'+(id===selected)+'">'+e(name)+'</button>').join('')+'</div>';
-  function environmentForm(env){
-    bindForm(env?'编辑环境':'新增环境',field('环境名称',input('name',env?.name,'required maxlength="120" autocomplete="off"')),'保存',async v=>{
-      const result=await api('environment.put',{environment:{...(env?{id:env.id}:{}),name:v.name.trim()}});
-      if(result?.id)envFilter=result.id;
-      await saved('环境已保存');
+  async function saved(message) { closeDialog(); await refresh(); if (message) feedback(message); }
+  function confirm(title, description, button, fn) { bindForm(title, '<p>' + e(description) + '</p>', button, fn); }
+
+  const navTabs = (pairs, selected) =>
+    '<div class="de-tabs" role="tablist">' +
+    pairs.map(([id, name]) => '<button type="button" role="tab" data-tab="' + id + '" aria-selected="' + (id === selected) + '">' + e(name) + '</button>').join('') +
+    '</div>';
+
+  // Persistent view sub-state
+  let assetTab = 'hosts';
+  let hostQuery = '';
+  let hostStateFilter = 'all';
+  let envQuery = '';
+  let workspaceEnvId = '';
+  let approvalTab = 'pending';
+  let selectedPendingId = '';
+  let grantQuery = '';
+  let manageTab = 'policy';
+  let policyScope = 'global';
+  let auditQuery = '';
+  let auditActor = 'all';
+  let countdownTimer = null;
+
+  function clearCountdown() {
+    if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+  }
+
+  function hostReady(h, ds) {
+    return arr(h.identities).some(i => i.authMode === 'hostPassword' || (i.credentialId && matches(arr(ds.credentials), i.credentialId)));
+  }
+
+  function hostStatusInfo(h, ds) {
+    const ready = hostReady(h, ds);
+    if (!ready) return { key: 'unconfigured', text: '待配置凭据', cls: 'de-state-err' };
+    if (h.hostKey) return { key: 'ready', text: '已核验可连', cls: 'de-state-ok' };
+    if (ds.firstUseTrust) return { key: 'first-use', text: '首次自动信任', cls: 'de-state-warn' };
+    return { key: 'unverified', text: '待首次核验指纹', cls: 'de-state-warn' };
+  }
+
+  // ==================== Shared CRUD Dialogs ====================
+  function environmentForm(env) {
+    bindForm(env ? '编辑环境' : '新增环境', field('环境名称', input('name', env?.name, 'required maxlength="120" autocomplete="off"')), '保存', async v => {
+      const result = await api('environment.put', { environment: { ...(env ? { id: env.id } : {}), name: v.name.trim() } });
+      closeDialog();
+      await refresh();
+      if (result?.id && !env) setScope?.(result.id);
+      feedback('环境已保存');
     });
   }
-  async function deleteAsset(kind,id){
-    const isHost=kind==='host',noun=isHost?'主机':'环境',op=kind+'.delete';
-    const body=dialog('删除'+noun,'<p data-impact role="status">正在读取删除范围…</p>'+
-      '<p data-source hidden></p><p class="de-error-text" role="alert" hidden></p><div class="de-form-foot">'+
-      action('cancel','取消')+action('retry','重新查看')+action('remove','确认删除','de-danger')+'</div>');
-    const impact=body.querySelector('[data-impact]'),source=body.querySelector('[data-source]');
-    const error=body.querySelector('[role=alert]'),remove=body.querySelector('[data-action=remove]'),retry=body.querySelector('[data-action=retry]');
-    const active=()=>body.isConnected && body.closest('dialog')?.open;
-    remove.hidden=true;retry.hidden=true;
-    on(body,'cancel',closeDialog);
-    on(body,'retry',()=>deleteAsset(kind,id));
-    const failed=ex=>{
-      if(!active())return;
-      remove.hidden=true;error.hidden=false;error.textContent=ex?.message || String(ex);
-      retry.hidden=false;
+
+  async function deleteAsset(kind, id) {
+    const isHost = kind === 'host';
+    const noun = isHost ? '主机' : '环境';
+    const op = kind + '.delete';
+    const body = dialog('删除' + noun,
+      '<p data-impact role="status">正在读取删除范围…</p>' +
+      '<p class="de-note" data-source hidden></p>' +
+      '<p class="de-error-text" role="alert" hidden></p>' +
+      '<div class="de-form-foot">' + action('cancel', '取消') + action('retry', '重新查看') + action('remove', '确认删除', 'de-danger') + '</div>');
+    const impact = body.querySelector('[data-impact]');
+    const source = body.querySelector('[data-source]');
+    const error = body.querySelector('[role=alert]');
+    const remove = body.querySelector('[data-action=remove]');
+    const retry = body.querySelector('[data-action=retry]');
+    const active = () => body.isConnected && body.closest('dialog')?.open;
+    remove.hidden = true;
+    retry.hidden = true;
+    on(body, 'cancel', closeDialog);
+    on(body, 'retry', () => deleteAsset(kind, id));
+    const failed = ex => {
+      if (!active()) return;
+      remove.hidden = true;
+      error.hidden = false;
+      error.textContent = ex?.message || String(ex);
+      retry.hidden = false;
     };
-    try{
-      const preview=await api(op,{id,preview:true});
-      if(!active())return;
-      if(preview?.id!==id || !preview.ticket)throw Error('未能确认删除范围，请重新查看。');
-      const address=preview.address?('（'+preview.address+':'+preview.port+'）'):'';
-      impact.textContent=isHost
-        ? '将删除主机「'+preview.name+'」'+address+'的本地记录、专属登录凭据和节点授权，并断开该主机的连接。'
-        : '将删除环境「'+preview.name+'」和其中 '+preview.hostCount+' 台主机的本地记录、专属登录凭据及节点授权，并断开这些主机的连接。';
-      if(preview.sourceHostCount){
-        source.hidden=false;
-        source.textContent=isHost?'这是来源插件导入的主机。来源下次同步时可能重新登记。':'其中 '+preview.sourceHostCount+' 台由来源插件导入。删除环境会同时移除来源对该环境的绑定。';
+    try {
+      const preview = await api(op, { id, preview: true });
+      if (!active()) return;
+      if (preview?.id !== id || !preview.ticket) throw Error('未能确认删除范围，请重新查看。');
+      const address = preview.address ? ('（' + preview.address + ':' + preview.port + '）') : '';
+      impact.textContent = isHost
+        ? '将删除主机「' + preview.name + '」' + address + '的本地记录、专属登录凭据和节点授权，并断开该主机的连接。'
+        : '将删除环境「' + preview.name + '」和其中 ' + preview.hostCount + ' 台主机的本地记录、专属登录凭据及节点授权，并断开这些主机的连接。';
+      if (preview.sourceHostCount) {
+        source.hidden = false;
+        source.textContent = isHost
+          ? '这是来源插件导入的主机。来源下次同步时可能重新登记。'
+          : '其中 ' + preview.sourceHostCount + ' 台由来源插件导入。删除环境会同时移除来源对该环境的绑定。';
       }
-      remove.hidden=false;
-      remove.onclick=async()=>{
-        if(remove.disabled)return;
-        remove.disabled=true;
-        try{
-          await api(op,{id,ticket:preview.ticket});
-          if(active())await saved(noun+'已删除');
+      remove.hidden = false;
+      remove.onclick = async () => {
+        if (remove.disabled) return;
+        remove.disabled = true;
+        try {
+          await api(op, { id, ticket: preview.ticket });
+          if (active()) await saved(noun + '已删除');
           else await refresh();
-        }catch(ex){failed(ex);}
+        } catch (ex) { failed(ex); }
       };
-    }catch(ex){failed(ex);}
+    } catch (ex) { failed(ex); }
   }
-  function credentialForm(cred){
-    const body=bindForm(cred?'更新登录凭据':'新增登录凭据',
-      field('凭据名称',input('name',cred?.name,'required maxlength="120" autocomplete="off"'))+
-      field('认证方式',select('type',[['key','私钥'],['password','密码']],cred?.type||'key'))+
-      '<div data-secret></div>',cred?'保存新凭据':'保存凭据',async (v,form)=>{
-        const credential={...(cred?{id:cred.id}:{}),name:v.name.trim(),type:v.type};
-        if(v.type==='key'){credential.privateKey=v.privateKey; credential.passphrase=v.passphrase||'';}else credential.password=v.password;
-        await api('credential.put',{credential});
-        form.reset();await saved('凭据已保存');
-      });
-    const sel=body.querySelector('[name=type]');
-    const sync=()=>{body.querySelector('[data-secret]').innerHTML=sel.value==='key'?
-      field(cred?'新私钥':'私钥',textarea('privateKey','','required class="de-mono" rows="5" spellcheck="false" autocomplete="off"'))+
-      field('私钥口令（可选）',input('passphrase','','type="password" autocomplete="new-password"')):
-      field(cred?'新密码':'密码',input('password','','required type="password" autocomplete="new-password"'));};
-    sel.onchange=sync;sync();
-  }
-  function hostForm(h) {
-    const ds=data(),envs=arr(ds.environments),creds=arr(ds.credentials);
-    const fromProvider=!!(h?.source&&h.source!=='manual');
-    if (!envs.length) {
-      const panel=dialog('新增主机','<p>先为这台主机建立所属环境。</p><div class="de-form-foot">'+action('create','新增环境','de-primary')+'</div>');
-      on(panel,'create',()=>environmentForm());return;
-    }
-    const existing=arr(h?.identities);
-    const details=fromProvider?'<p><strong>'+e(h.name)+'</strong> · '+e(h.address)+':'+e(h.port)+'</p>':
-      field('主机名称',input('name',h?.name,'required autocomplete="off"'))+
-      '<div class="de-grid">'+field('所属环境',select('envId',options(envs),h?.envId||envFilter||envs[0].id,'required'))+
-      field('主机类型',select('kind',[['vm','虚拟机'],['physical','物理机']],h?.kind||'vm'))+'</div>'+
-      '<div class="de-grid">'+field('地址',input('address',h?.address,'required spellcheck="false" autocomplete="off"'))+
-      field('端口',input('port',h?.port??22,'type="number" min="1" max="65535" required'))+'</div>';
-    const elevation=h?.elevation;
-    const defaultCommand=user=>'su - '+(user||'root');
-    const initialCommand=elevation?.command===defaultCommand(elevation?.user)?'':elevation?.command||'';
-    const elevationFields='<div class="de-section-head"><label><input type="checkbox" name="useElevation"'+(elevation?' checked':'')+'> 登录后切换用户</label></div>'+
-      '<small data-elevation-binding hidden></small>'+
-      '<div data-elevation-fields class="de-box" hidden><div class="de-grid">'+
-      field('切换到的用户',input('elevationUser',elevation?.user||'root','required autocomplete="off" spellcheck="false"'))+
-      field('目标用户密码（可选）',input('elevationPassword','','type="password" autocomplete="new-password"'+(elevation?.hasPassword?' placeholder="已保存"':'')))+'</div>'+
-      (elevation?.hasPassword?'<label><input type="checkbox" name="clearElevationPassword"> 清除已存的切换密码</label>':'')+
-      field('自定义切换命令（可选）',input('elevationCommand',initialCommand,'spellcheck="false" autocomplete="off" class="de-mono"'),'可填写完整命令，例如 sudo su（以管理员权限切换用户）。切换在当前终端完成，留空使用默认命令。')+
-      field('管理员命令行启动方式',select('elevationStartupMode',[['auto','自动核验'],['literal','原样执行切换命令']],elevation?.startupMode||'auto'),
-        '自动核验会给支持的标准切换命令传入一次性的 Bash 初始化参数。仅放行固定命令参数的主机请选择「原样执行切换命令」。自定义命令保持原样。')+
-      '<div class="de-grid">'+field('等待字符（可选）',input('elevationWaitFor',elevation?.waitFor||'','placeholder="例如 assword 或 密码：" maxlength="128" autocomplete="off" spellcheck="false"'),'切换后收到这些字符时发送一次密码，区分大小写。留空使用手动输入。')+
-      field('自动输入的密码',select('elevationPasswordSource',[['target','目标用户密码'],['login','当前登录账号密码']],elevation?.passwordSource||'target'),
-        '目标用户优先使用上方保存的密码，也可沿用本机唯一同名账号的已存密码。')+'</div>'+
-      '<small data-sudo-password hidden>如果 sudo（提权命令）提示输入登录账号的密码，请选择「当前登录账号密码」。</small>'+
-      '<small data-elevation-change hidden>更换目标用户或命令后，请重新填写切换密码，或在终端手动输入。</small></div>';
-    const lead=details+'<div class="de-section-head"><h3>登录账号</h3>'+(fromProvider?'':action('add-login','添加账号'))+'</div><div data-logins></div>'+elevationFields;
-    const accounts=new Map();let sequence=0;
-    const body=bindForm(fromProvider?'主机登录设置':h?'编辑主机':'新增主机',lead,fromProvider?'保存登录设置':'保存主机',async (v,form)=>{
-      const identities=[];let defaultIdentityId='';
-      for(const row of form.querySelectorAll('[data-login-row]')){
-        const {id,original}=accounts.get(row);
-        const user=row.querySelector('[data-user]').value.trim(),authMode=row.querySelector('[data-mode]').value;
-        const password=row.querySelector('[data-password]').value,shared=row.querySelector('[data-credential]')?.value||'';
-        if(!original&&!user&&!password&&!shared)continue;
-        if(!user)throw Error('请填写登录用户名。');
-        const identity={id,user,authMode};
-        if(authMode==='hostPassword'){
-          if(!password&&original?.authMode!=='hostPassword')throw Error('请填写 '+user+' 的主机密码。');
-          if(password)identity.password=password;
-        }else{
-          identity.credentialId=fromProvider?'':shared;
-        }
-        identities.push(identity);
-        if(row.querySelector('[data-default]')?.checked)defaultIdentityId=id;
+
+  function credentialForm(cred) {
+    const body = bindForm(
+      cred ? '更新登录凭据' : '新增登录凭据',
+      field('凭据名称', input('name', cred?.name, 'required maxlength="120" autocomplete="off"')) +
+        field('认证方式', select('type', [['key', '私钥'], ['password', '密码']], cred?.type || 'key')) +
+        '<div data-secret></div>',
+      cred ? '保存新凭据' : '保存凭据',
+      async (v, form) => {
+        const credential = { ...(cred ? { id: cred.id } : {}), name: v.name.trim(), type: v.type };
+        if (v.type === 'key') { credential.privateKey = v.privateKey; credential.passphrase = v.passphrase || ''; }
+        else credential.password = v.password;
+        await api('credential.put', { credential });
+        form.reset();
+        await saved('凭据已保存');
       }
-      const record=fromProvider?{id:h.id,identities}:{...(h?{id:h.id}:{}),name:v.name.trim(),envId:v.envId,address:v.address.trim(),
-        port:Number(v.port),kind:v.kind,identities,defaultIdentityId:defaultIdentityId||identities[0]?.id||''};
-      if(v.useElevation){
-        const user=v.elevationUser.trim(),command=v.elevationCommand.trim(),waitFor=v.elevationWaitFor||'';
-        const passwordSource=v.elevationPasswordSource||'target',startupMode=v.elevationStartupMode||'auto';
-        if(!elevation||user!==elevation.user||(command||defaultCommand(user))!==elevation.command||v.elevationPassword||v.clearElevationPassword||
-          startupMode!==(elevation.startupMode||'auto')||waitFor!==(elevation.waitFor||'')||(waitFor && passwordSource!==elevation.passwordSource)){
-          record.elevation={user,command,waitFor,startupMode,...(waitFor?{passwordSource}:{})};
-          if(v.elevationPassword)record.elevation.password=v.elevationPassword;
-          if(v.clearElevationPassword)record.elevation.clearPassword=true;
-        }
-      }else if(elevation){record.elevation=null;}
-      await api('host.put',{host:record});
-      form.querySelectorAll('input[type=password]').forEach(input=>{input.value='';});
-      await saved(fromProvider?'主机登录设置已保存':'主机已保存');
-    },true);
-    const controls=body.querySelector('form').elements,section=body.querySelector('[data-elevation-fields]');
-    function syncElevation(){
-      const rebound=!!h&&!fromProvider&&(controls.address.value.trim()!==h.address||Number(controls.port.value)!==h.port||controls.envId.value!==h.envId);
-      const bindingNotice=body.querySelector('[data-elevation-binding]');
-      bindingNotice.hidden=!rebound;
-      if(rebound)bindingNotice.textContent=elevation?'保存新目标后会清除原切换设置，请在新目标上重新配置。':'请先保存新的主机地址或环境，再配置切换用户。';
-      controls.useElevation.disabled=rebound;
-      const enabled=controls.useElevation.checked&&!rebound,user=controls.elevationUser.value.trim();
-      section.hidden=!enabled;
-      for(const input of section.querySelectorAll('input,select'))input.disabled=!enabled;
-      controls.elevationPasswordSource.disabled=!enabled||!controls.elevationWaitFor.value;
-      if(!enabled||controls.clearElevationPassword?.checked)controls.elevationPassword.value='';
-      if(controls.clearElevationPassword?.checked)controls.elevationPassword.disabled=true;
-      controls.elevationCommand.placeholder=defaultCommand(user);
-      body.querySelector('[data-sudo-password]').hidden=!controls.elevationWaitFor.value||!/^(?:\/[^ ]*\/)?sudo(?:\s|$)/.test(controls.elevationCommand.value.trim());
-      const changed=elevation&&(user!==elevation.user||(controls.elevationCommand.value.trim()||defaultCommand(user))!==elevation.command);
-      body.querySelector('[data-elevation-change]').hidden=!changed||!elevation.hasPassword;
-      controls.elevationPassword.placeholder=elevation?.hasPassword&&!changed?'已保存，留空保留':'可在终端手动输入';
-    }
-    controls.useElevation.onchange=controls.elevationUser.oninput=controls.elevationCommand.oninput=controls.elevationWaitFor.oninput=syncElevation;
-    if(controls.clearElevationPassword)controls.clearElevationPassword.onchange=syncElevation;
-    if(h&&!fromProvider)controls.address.oninput=controls.port.oninput=controls.envId.onchange=syncElevation;
-    syncElevation();
-    const group=body.querySelector('[data-logins]');
-    function addLogin(login,makeDefault){
-      const ix=sequence++;
-      const id=login?.id||(!h&&!ix?'default':'login-'+Array.from(crypto.getRandomValues(new Uint8Array(10)),v=>v.toString(16).padStart(2,'0')).join(''));
-      const mode=login?(login.authMode||'shared'):'hostPassword';
-      const row=document.createElement('div');row.className='de-box';row.dataset.loginRow=String(ix);accounts.set(row,{id,original:login});
-      const choices=[['hostPassword','本机专属密码'],['shared',fromProvider?'使用来源映射':'共享凭据']];
-      const selected=login?.authMode==='hostPassword'?'':login?.credentialId||'';
-      row.innerHTML='<div class="de-grid">'+field('用户名','<input data-user autocomplete="off" value="'+e(login?.user)+'"'+(fromProvider?' readonly':'')+'>')+
-        field('登录方式','<select data-mode>'+choices.map(([v,t])=>opt(v,t,mode)).join('')+'</select>')+
-        '</div><div data-private-field>'+field('本机密码','<input data-password type="password" autocomplete="new-password"'+
-          (login?.authMode==='hostPassword'?' placeholder="已保存，留空沿用原密码"':'')+'>')+'</div>'+
-        (fromProvider?'':'<div data-shared-field>'+field('共享凭据','<select data-credential>'+opt('','暂不配置',selected)+options(creds).map(([v,t])=>opt(v,t,selected)).join('')+'</select>')+'</div>')+
-        (fromProvider?'':'<div class="de-section-head"><label><input type="radio" name="defaultLogin" data-default value="'+ix+'"'+(makeDefault?' checked':'')+'> 默认账号</label><button type="button" class="de-link" data-del>移除</button></div>');
-      const modeSelect=row.querySelector('[data-mode]'),pass=row.querySelector('[data-password]'),shared=row.querySelector('[data-shared-field]');
-      const showMode=()=>{
-        const privatePassword=modeSelect.value==='hostPassword';
-        row.querySelector('[data-private-field]').hidden=!privatePassword;
-        pass.disabled=!privatePassword;
-        if(!privatePassword)pass.value='';
-        if(shared){shared.hidden=privatePassword;shared.querySelector('select').disabled=privatePassword;}
-      };
-      modeSelect.onchange=showMode;showMode();group.append(row);
-      const remove=row.querySelector('[data-del]');
-      if(remove)remove.onclick=()=>{pass.value='';accounts.delete(row);row.remove();if(!group.querySelector('[data-default]:checked')){const first=group.querySelector('[data-default]');if(first)first.checked=true;}};
-    }
-    existing.forEach((v,i)=>addLogin(v,v.id===h.defaultIdentityId||(!h.defaultIdentityId&&i===0)));
-    if(fromProvider&&!existing.length){group.textContent='来源尚未提供登录账号。请先在来源插件中配置账号。';body.querySelector('[type=submit]').disabled=true;}
-    if(!fromProvider)on(body,'add-login',()=>addLogin(null,!group.children.length));
-    if(!h)addLogin(null,true);
-  }
-  async function trust(h){
-    if(!h)throw Error('环境资产中没有找到该主机。');
-    const approved=await reviewHostKey(main,api,h,{signal:getViewSignal?.()});
-    if(approved){await refresh();feedback('主机指纹已保存');}
-  }
-  function inventoryIn(){
-    let preview='';
-    const body=bindForm('导入环境资产',
-      '<div class="de-grid">'+field('格式',select('format',[['json','JSON（结构化清单）'],['csv','CSV（逗号分隔表）']],'json'))+
-      field('读取本地文件','<input type="file" data-picker accept=".csv,.json,application/json,text/csv">')+'</div>'+
-      field('清单内容',textarea('text','','rows="7" required spellcheck="false" class="de-mono"'),'可先导出清单作为模板。密码和授权不随清单迁移，主机指纹在首次登录时确认。')+
-      '<div data-preview hidden></div>','预览变更',async(v,form)=>{
-        const stamp=v.format+'\n'+v.text;
-        if(preview!==stamp){
-          const result=await api('inventory.import',{format:v.format,text:v.text,preview:true});
-          const box=form.querySelector('[data-preview]');box.hidden=false;
-          const kindName={host:'主机',environment:'环境'}, changeName={created:'新增',updated:'更新',unchanged:'无变化',create:'新增',update:'更新',none:'无变化'};
-          const changes=arr(result?.changes);
-          box.innerHTML='<h3>导入预览</h3><p>新增 '+e(result?.created??0)+' · 更新 '+e(result?.updated??0)+' · 无变化 '+e(result?.unchanged??0)+'</p>'+
-            (changes.length?table(['类型','名称','变更'],changes.slice(0,60).map(row=>[e(kindName[row.kind]||row.kind),e(row.name||row.id),e(changeName[row.action]||row.action)]),''):'')+
-            (changes.length>60?'<p class="de-note">仅显示前 60 项；上方统计包含全部变更。</p>':'')+
-            arr(result?.warnings).map(w=>'<p>'+e(w)+'</p>').join('');
-          preview=stamp;form.querySelector('[type=submit]').textContent='确认导入';return;
-        }
-        await api('inventory.import',{format:v.format,text:v.text,preview:false});await saved('环境资产已导入');
-      },true);
-    const form=body.querySelector('form');
-    const invalidate=()=>{preview='';body.querySelector('[data-preview]').hidden=true;body.querySelector('[type=submit]').textContent='预览变更';};
-    form.elements.text.oninput=invalidate;form.elements.format.onchange=invalidate;
-    body.querySelector('[data-picker]').onchange=async ev=>{
-      try{const file=ev.target.files[0];if(!file)return;if(file.size>5*1024*1024)throw Error('清单超过 5 MiB，请分批导入');const content=await file.text();form.elements.text.value=content;form.elements.format.value=file.name.toLowerCase().endsWith('.csv')?'csv':'json';invalidate();}
-      catch(ex){report(ex);}
+    );
+    const sel = body.querySelector('[name=type]');
+    const sync = () => {
+      body.querySelector('[data-secret]').innerHTML = sel.value === 'key'
+        ? field(cred ? '新私钥' : '私钥', textarea('privateKey', '', 'required class="de-mono" rows="5" spellcheck="false" autocomplete="off"')) +
+          field('私钥口令（可选）', input('passphrase', '', 'type="password" autocomplete="new-password"'))
+        : field(cred ? '新密码' : '密码', input('password', '', 'required type="password" autocomplete="new-password"'));
     };
+    sel.onchange = sync;
+    sync();
   }
-  function inventoryOut(){
-    bindForm('导出环境资产',field('清单格式',select('format',[['json','JSON（结构化清单）'],['csv','CSV（逗号分隔表）']],'json')),'导出文件',async v=>{
-      const result=await api('inventory.export',{format:v.format});const text=typeof result==='string'?result:result?.text;
-      if(typeof text!=='string')throw Error('导出未返回可下载的清单');
-      saveFile(text,'dsh-inventory.'+v.format,v.format==='csv'?'text/csv;charset=utf-8':'application/json');closeDialog();
-    });
-  }
-  function environmentWorkspaces(panel,env,picking=false){
-    if(!data().workspaceAvailable){
-      panel.innerHTML='<h2>绑定工作区</h2><p>在 DSH（DeepSeek Harness）中启用插件后，可为此环境添加或移除工作区。</p>';
+
+  function hostForm(h) {
+    const ds = data();
+    const envs = arr(ds.environments);
+    const creds = arr(ds.credentials);
+    const fromProvider = !!(h?.source && h.source !== 'manual');
+    if (!envs.length) {
+      const panel = dialog('新增主机', '<p>先为这台主机建立所属环境。</p><div class="de-form-foot">' + action('create', '新增环境', 'de-primary') + '</div>');
+      on(panel, 'create', () => environmentForm());
       return;
     }
-    const current=()=>main.contains(panel);
-    function describeRow(w){
-      const name=w.name===w.path?w.path?.split(/[\\/]/).filter(Boolean).at(-1):w.name;
-      const detail=[w.path||w.id,w.available===false?'已不在宿主工作区列表':null].filter(Boolean).join(' · ');
-      return '<span class="de-ws-name"><strong>'+e(name||w.id)+'</strong><small>'+e(detail)+'</small></span>';
+    const existing = arr(h?.identities);
+    const details = fromProvider
+      ? '<p><strong>' + e(h.name) + '</strong> · <code>' + e(h.address) + ':' + e(h.port) + '</code></p>'
+      : field('主机名称', input('name', h?.name, 'required autocomplete="off"')) +
+        '<div class="de-grid">' +
+          field('所属环境', select('envId', options(envs), h?.envId || scope() || envs[0].id, 'required')) +
+          field('主机类型', select('kind', [['vm', '虚拟机'], ['physical', '物理机']], h?.kind || 'vm')) +
+        '</div>' +
+        '<div class="de-grid">' +
+          field('地址', input('address', h?.address, 'required spellcheck="false" autocomplete="off"')) +
+          field('端口', input('port', h?.port ?? 22, 'type="number" min="1" max="65535" required')) +
+        '</div>';
+    const elevation = h?.elevation;
+    const defaultCommand = user => 'su - ' + (user || 'root');
+    const initialCommand = elevation?.command === defaultCommand(elevation?.user) ? '' : elevation?.command || '';
+    const elevationFields =
+      '<div class="de-section-head"><label class="de-check-row"><input type="checkbox" name="useElevation"' + (elevation ? ' checked' : '') + '> 登录后切换用户</label></div>' +
+      '<small class="de-note" data-elevation-binding hidden></small>' +
+      '<div data-elevation-fields class="de-box" hidden><div class="de-grid">' +
+        field('切换到的用户', input('elevationUser', elevation?.user || 'root', 'required autocomplete="off" spellcheck="false"')) +
+        field('目标用户密码（可选）', input('elevationPassword', '', 'type="password" autocomplete="new-password"' + (elevation?.hasPassword ? ' placeholder="已保存"' : ''))) +
+      '</div>' +
+      (elevation?.hasPassword ? '<label class="de-check-row"><input type="checkbox" name="clearElevationPassword"> 清除已存的切换密码</label>' : '') +
+      field('自定义切换命令（可选）', input('elevationCommand', initialCommand, 'spellcheck="false" autocomplete="off" class="de-mono"'), '可填写完整命令，例如 sudo su。切换在当前终端完成，留空使用默认命令。') +
+      field('管理员命令行启动方式', select('elevationStartupMode', [['auto', '自动核验'], ['literal', '原样执行切换命令']], elevation?.startupMode || 'auto'),
+        '自动核验会给支持的标准切换命令传入一次性初始化参数。仅放行固定参数的主机请选择「原样执行切换命令」。') +
+      '<div class="de-grid">' +
+        field('等待字符（可选）', input('elevationWaitFor', elevation?.waitFor || '', 'placeholder="例如 assword 或 密码：" maxlength="128" autocomplete="off" spellcheck="false"'), '收到这些字符时发送一次密码，区分大小写。留空手动输入。') +
+        field('自动输入的密码', select('elevationPasswordSource', [['target', '目标用户密码'], ['login', '当前登录账号密码']], elevation?.passwordSource || 'target'),
+          '目标用户优先使用上方保存的密码，也可沿用本机唯一同名账号的已存密码。') +
+      '</div>' +
+      '<small class="de-note" data-sudo-password hidden>如果 sudo 提示输入登录账号的密码，请选择「当前登录账号密码」。</small>' +
+      '<small class="de-note" data-elevation-change hidden>更换目标用户或命令后，请重新填写切换密码，或在终端手动输入。</small></div>';
+
+    const lead = details + '<div class="de-section-head"><h3>登录账号</h3>' + (fromProvider ? '' : action('add-login', '添加账号', 'de-sm')) + '</div><div data-logins></div>' + elevationFields;
+    const accounts = new Map();
+    let seq = 0;
+
+    const body = bindForm(fromProvider ? '主机登录设置' : h ? '编辑主机' : '新增主机', lead, fromProvider ? '保存登录设置' : '保存主机', async (v, form) => {
+      const identities = [];
+      let defaultIdentityId = '';
+      for (const row of form.querySelectorAll('[data-login-row]')) {
+        const { id, original } = accounts.get(row);
+        const user = row.querySelector('[data-user]').value.trim();
+        const authMode = row.querySelector('[data-mode]').value;
+        const password = row.querySelector('[data-password]').value;
+        const shared = row.querySelector('[data-credential]')?.value || '';
+        if (!original && !user && !password && !shared) continue;
+        if (!user) throw Error('请填写登录用户名。');
+        const identity = { id, user, authMode };
+        if (authMode === 'hostPassword') {
+          if (!password && original?.authMode !== 'hostPassword') throw Error('请填写 ' + user + ' 的主机密码。');
+          if (password) identity.password = password;
+        } else {
+          identity.credentialId = fromProvider ? '' : shared;
+        }
+        identities.push(identity);
+        if (row.querySelector('[data-default]')?.checked) defaultIdentityId = id;
+      }
+      const record = fromProvider
+        ? { id: h.id, identities }
+        : {
+          ...(h ? { id: h.id } : {}),
+          name: v.name.trim(),
+          envId: v.envId,
+          address: v.address.trim(),
+          port: Number(v.port),
+          kind: v.kind,
+          identities,
+          defaultIdentityId: defaultIdentityId || identities[0]?.id || ''
+        };
+      if (v.useElevation) {
+        const user = v.elevationUser.trim();
+        const command = v.elevationCommand.trim();
+        const waitFor = v.elevationWaitFor || '';
+        const passwordSource = v.elevationPasswordSource || 'target';
+        const startupMode = v.elevationStartupMode || 'auto';
+        if (!elevation || user !== elevation.user || (command || defaultCommand(user)) !== elevation.command || v.elevationPassword || v.clearElevationPassword ||
+          startupMode !== (elevation.startupMode || 'auto') || waitFor !== (elevation.waitFor || '') || (waitFor && passwordSource !== elevation.passwordSource)) {
+          record.elevation = { user, command, waitFor, startupMode, ...(waitFor ? { passwordSource } : {}) };
+          if (v.elevationPassword) record.elevation.password = v.elevationPassword;
+          if (v.clearElevationPassword) record.elevation.clearPassword = true;
+        }
+      } else if (elevation) {
+        record.elevation = null;
+      }
+      await api('host.put', { host: record });
+      form.querySelectorAll('input[type=password]').forEach(el => { el.value = ''; });
+      await saved(fromProvider ? '主机登录设置已保存' : '主机已保存');
+    }, true);
+
+    const controls = body.querySelector('form').elements;
+    const section = body.querySelector('[data-elevation-fields]');
+    function syncElevation() {
+      const rebound = !!h && !fromProvider && (controls.address.value.trim() !== h.address || Number(controls.port.value) !== h.port || controls.envId.value !== h.envId);
+      const bindingNotice = body.querySelector('[data-elevation-binding]');
+      bindingNotice.hidden = !rebound;
+      if (rebound) bindingNotice.textContent = elevation ? '保存新目标后会清除原切换设置，请在新目标上重新配置。' : '请先保存新的主机地址或环境，再配置切换用户。';
+      controls.useElevation.disabled = rebound;
+      const enabled = controls.useElevation.checked && !rebound;
+      const user = controls.elevationUser.value.trim();
+      section.hidden = !enabled;
+      for (const el of section.querySelectorAll('input,select')) el.disabled = !enabled;
+      controls.elevationPasswordSource.disabled = !enabled || !controls.elevationWaitFor.value;
+      if (!enabled || controls.clearElevationPassword?.checked) controls.elevationPassword.value = '';
+      if (controls.clearElevationPassword?.checked) controls.elevationPassword.disabled = true;
+      controls.elevationCommand.placeholder = defaultCommand(user);
+      body.querySelector('[data-sudo-password]').hidden = !controls.elevationWaitFor.value || !/^(?:\/[^ ]*\/)?sudo(?:\s|$)/.test(controls.elevationCommand.value.trim());
+      const changed = elevation && (user !== elevation.user || (controls.elevationCommand.value.trim() || defaultCommand(user)) !== elevation.command);
+      body.querySelector('[data-elevation-change]').hidden = !changed || !elevation.hasPassword;
+      controls.elevationPassword.placeholder = elevation?.hasPassword && !changed ? '已保存，留空保留' : '可在终端手动输入';
     }
-    function render(state,picking=false,selection=[],message=''){
-      if(!current())return;
-      if(state?.envId!==env.id || !Array.isArray(state.bound) || !Array.isArray(state.choices))throw Error('未取得当前环境的工作区绑定');
-      const boundIds=new Set(state.bound.map(w=>w.id)),choices=state.choices.filter(w=>!boundIds.has(w.id));
-      const adding=picking&&choices.length>0;
-      panel.innerHTML='<div class="de-section-head"><h2>绑定工作区</h2>'+
-        (!adding&&choices.length?action('ws-add','添加工作区'):'')+'</div>'+
-        (state.bound.length?'<ul class="de-list de-ws-list">'+state.bound.map(w=>'<li>'+describeRow(w)+link('ws-remove',w.id,'解除绑定')+'</li>').join('')+'</ul>':
-        '<p>'+(!state.choices.length?'尚无工作区可选。可先在 DSH 中创建工作区。':'尚未绑定工作区。')+'</p>')+
-        (adding?'<fieldset class="de-ws-picker"><legend>选择要添加的工作区</legend><div class="de-ws-options">'+choices.map(w=>
-          '<label><input type="checkbox" name="addWorkspace" value="'+e(w.id)+'"'+(selection.includes(w.id)?' checked':'')+'>'+describeRow(w)+'</label>').join('')+
-          '</div><div class="de-form-foot">'+action('ws-cancel','取消')+action('ws-save','添加所选工作区','de-primary')+'</div></fieldset>':'')+
-        (message?'<p class="de-error-text" role="alert">'+e(message)+'</p>':'');
-      on(panel,'ws-add',()=>render(state,true));
-      on(panel,'ws-cancel',()=>render(state));
-      rows(panel,{'ws-remove':id=>{
-        const w=matches(state.bound,id);
-        confirm('解除工作区绑定','解除「'+(w.name||w.id)+'」与环境「'+env.name+'」的绑定？此工作区的对话将失去对该环境的访问，相关对话连接会断开。环境资产和其他工作区的绑定会保留。','解除绑定',async(_values,form)=>{
-          const next=await api('workspace.unbind',{envId:env.id,workspaceId:id});
-          if(current()){
-            if(form.isConnected && form.closest('dialog')?.open)closeDialog();
-            await refresh();feedback('已解除工作区绑定');
+    controls.useElevation.onchange = controls.elevationUser.oninput = controls.elevationCommand.oninput = controls.elevationWaitFor.oninput = syncElevation;
+    if (controls.clearElevationPassword) controls.clearElevationPassword.onchange = syncElevation;
+    if (h && !fromProvider) controls.address.oninput = controls.port.oninput = controls.envId.onchange = syncElevation;
+    syncElevation();
+
+    const group = body.querySelector('[data-logins]');
+    function addLogin(login, makeDefault) {
+      const ix = seq++;
+      const id = login?.id || (!h && !ix ? 'default' : 'login-' + Array.from(crypto.getRandomValues(new Uint8Array(10)), v => v.toString(16).padStart(2, '0')).join(''));
+      const mode = login ? (login.authMode || 'shared') : 'hostPassword';
+      const row = document.createElement('div');
+      row.className = 'de-box';
+      row.dataset.loginRow = String(ix);
+      accounts.set(row, { id, original: login });
+      const choices = [['hostPassword', '本机专属密码'], ['shared', fromProvider ? '使用来源映射' : '共享凭据']];
+      const selected = login?.authMode === 'hostPassword' ? '' : login?.credentialId || '';
+      row.innerHTML =
+        '<div class="de-grid">' +
+          field('用户名', '<input data-user autocomplete="off" value="' + e(login?.user) + '"' + (fromProvider ? ' readonly' : '') + '>') +
+          field('登录方式', '<select data-mode>' + choices.map(([v, t]) => opt(v, t, mode)).join('') + '</select>') +
+        '</div>' +
+        '<div data-private-field>' + field('本机密码', '<input data-password type="password" autocomplete="new-password"' +
+          (login?.authMode === 'hostPassword' ? ' placeholder="已保存，留空沿用原密码"' : '') + '>') + '</div>' +
+        (fromProvider ? '' : '<div data-shared-field>' + field('共享凭据', '<select data-credential>' + opt('', '暂不配置', selected) + options(creds).map(([v, t]) => opt(v, t, selected)).join('') + '</select>') + '</div>') +
+        (fromProvider ? '' : '<div class="de-section-head"><label class="de-check-row"><input type="radio" name="defaultLogin" data-default value="' + ix + '"' + (makeDefault ? ' checked' : '') + '> 默认账号</label><button type="button" class="de-link de-destructive" data-del>移除</button></div>');
+      const modeSelect = row.querySelector('[data-mode]');
+      const pass = row.querySelector('[data-password]');
+      const sharedEl = row.querySelector('[data-shared-field]');
+      const showMode = () => {
+        const privatePassword = modeSelect.value === 'hostPassword';
+        row.querySelector('[data-private-field]').hidden = !privatePassword;
+        pass.disabled = !privatePassword;
+        if (!privatePassword) pass.value = '';
+        if (sharedEl) { sharedEl.hidden = privatePassword; sharedEl.querySelector('select').disabled = privatePassword; }
+      };
+      modeSelect.onchange = showMode;
+      showMode();
+      group.append(row);
+      const remove = row.querySelector('[data-del]');
+      if (remove) {
+        remove.onclick = () => {
+          pass.value = '';
+          accounts.delete(row);
+          row.remove();
+          if (!group.querySelector('[data-default]:checked')) {
+            const first = group.querySelector('[data-default]');
+            if (first) first.checked = true;
           }
-        });
-      }});
-      if(!adding)return;
-      const inputs=Array.from(panel.querySelectorAll('[name=addWorkspace]')),save=panel.querySelector('[data-action=ws-save]');
-      const selected=()=>inputs.filter(input=>input.checked).map(input=>input.value);
-      const changed=()=>{const count=selected().length;save.disabled=!count;save.textContent=count?'添加所选工作区（'+count+'）':'添加所选工作区';};
-      inputs.forEach(input=>input.onchange=changed);changed();
-      on(panel,'ws-save',async()=>{
-        if(save.disabled)return;
-        const ids=selected();
-        panel.querySelectorAll('button,input').forEach(el=>el.disabled=true);
-        let latest=state;
-        try{
-          for(const workspaceId of ids){
-            latest=await api('workspace.bind',{envId:env.id,workspaceId});
-          }
-          if(current()){await refresh();feedback('已为「'+env.name+'」添加 '+ids.length+' 个工作区');}
-        }catch(error){
-          if(!current())return;
-          // A response may be lost after commit. Reload the actual bindings
-          // and keep only still-available, unbound choices selected for retry.
-          try{latest=await api('workspace.describe',{envId:env.id});}catch{/* Keep last confirmed state. */}
-          const remaining=ids.filter(id=>!latest.bound.some(w=>w.id===id)),completed=ids.length-remaining.length;
-          if(!remaining.length){await refresh();feedback('已为「'+env.name+'」添加 '+completed+' 个工作区');return;}
-          render(latest,true,remaining,'添加未完成。'+(completed?'已保存 '+completed+' 项。':'')+(error?.message||String(error)));
+        };
+      }
+    }
+    existing.forEach((v, i) => addLogin(v, v.id === h.defaultIdentityId || (!h.defaultIdentityId && i === 0)));
+    if (fromProvider && !existing.length) {
+      group.textContent = '来源尚未提供登录账号。请先在来源插件中配置账号。';
+      body.querySelector('[type=submit]').disabled = true;
+    }
+    if (!fromProvider) on(body, 'add-login', () => addLogin(null, !group.children.length));
+    if (!h) addLogin(null, true);
+  }
+
+  function hostDetail(id) {
+    const ds = data();
+    const h = host(id);
+    if (!h) { feedback('目标主机已不存在', true); return; }
+    const st = hostStatusInfo(h, ds);
+    const ready = hostReady(h, ds);
+    const liveConns = arr(ds.connections).filter(c => c.hostId === id && c.state !== 'closed' && c.online !== false);
+    const liveTerms = arr(ds.terminals).filter(t => t.hostId === id && !t.managedConnectionId && !t.shared && t.state !== 'closed' && t.online !== false && !t.closed);
+    const grants = arr(ds.grants).filter(g => g.hostId === id);
+    const mode = ds.nodeModes?.[id] || ds.modes?.[id] || 'ask';
+    const ws = ds.workspaceBindings?.[h.envId] || [];
+
+    const identitiesHtml = arr(h.identities).length
+      ? '<ul class="de-list">' + arr(h.identities).map(i => {
+        const authDesc = i.authMode === 'hostPassword' ? '本机专属密码' : (i.credentialId ? '共享凭据 · ' + label(ds.credentials, i.credentialId) : '未关联凭据');
+        return '<li><div><strong>' + e(i.user) + '</strong>' + (i.id === h.defaultIdentityId ? ' · <span class="de-dim">默认</span>' : '') +
+          '<small>' + e(authDesc) + '</small></div>' +
+          (ready ? link('connect-id', i.id, '以此账号连接') : '') + '</li>';
+      }).join('') + '</ul>'
+      : '<p class="de-note">尚未配置登录账号。</p>';
+
+    const body = dialog('主机详情 · ' + h.name,
+      '<dl class="de-kv">' +
+        '<dt>所属环境</dt><dd>' + e(label(ds.environments, h.envId)) + '</dd>' +
+        '<dt>地址端口</dt><dd><code>' + e(h.address) + ':' + e(h.port) + '</code></dd>' +
+        '<dt>类型与来源</dt><dd>' + e(h.kind === 'physical' ? '物理机' : '虚拟机') + ' · ' + e(!h.source || h.source === 'manual' ? '手工维护' : label(ds.providers, h.source)) + '</dd>' +
+        '<dt>连接状态</dt><dd><span class="' + st.cls + '">' + e(st.text) + '</span></dd>' +
+        '<dt>主机指纹</dt><dd><code>' + e(h.hostKey || '尚未保存') + '</code></dd>' +
+        '<dt>对话授权模式</dt><dd>' + e(modes[mode] || mode) + ' · 已授权 ' + e(grants.length) + ' 项 · 活跃连接 ' + e(liveConns.length + liveTerms.length) + ' 个</dd>' +
+        (h.elevation ? '<dt>切换身份配置</dt><dd><code>' + e(h.elevation.command || ('su - ' + h.elevation.user)) + '</code> → ' + e(h.elevation.user) + '</dd>' : '') +
+        (ws.length ? '<dt>绑定工作区</dt><dd>' + e(ws.map(w => w.name).join('、')) + '</dd>' : '') +
+      '</dl>' +
+      '<hr class="de-sep"><h3>登录账号</h3>' + identitiesHtml +
+      '<div class="de-form-foot">' +
+        action('edit', h.source && h.source !== 'manual' ? '登录设置' : '编辑主机') +
+        action('trust', '核对指纹') +
+        action('access', '节点授权') +
+        action('delete', '删除', 'de-danger') +
+        (ready ? action('connect', '打开终端', 'de-primary') : '') +
+      '</div>',
+      true
+    );
+    on(body, 'edit', () => hostForm(h));
+    on(body, 'trust', () => { closeDialog(); trust(h); });
+    on(body, 'access', () => accessHost(h.id));
+    on(body, 'delete', () => deleteAsset('host', h.id));
+    on(body, 'connect', () => { closeDialog(); go('terminal', { initialHostId: h.id }); });
+    rows(body, { 'connect-id': identityId => { closeDialog(); go('terminal', { initialHostId: h.id, initialIdentityId: identityId }); } });
+  }
+
+  async function trust(h) {
+    if (!h) throw Error('环境资产中没有找到该主机。');
+    const approved = await reviewHostKey(main, api, h, { signal: getViewSignal?.() });
+    if (approved) { await refresh(); feedback('主机指纹已保存'); }
+  }
+
+  function inventoryIn() {
+    let preview = '';
+    const body = bindForm(
+      '导入环境资产',
+      '<div class="de-grid">' +
+        field('格式', select('format', [['json', 'JSON（结构化清单）'], ['csv', 'CSV（逗号分隔表）']], 'json')) +
+        field('读取本地文件', '<input type="file" data-picker accept=".csv,.json,application/json,text/csv">') +
+      '</div>' +
+      field('清单内容', textarea('text', '', 'rows="7" required spellcheck="false" class="de-mono"'), '可先导出清单作为模板。密码和授权不随清单迁移，主机指纹在首次登录时确认。') +
+      '<div data-preview hidden></div>',
+      '预览变更',
+      async (v, form) => {
+        const stamp = v.format + '\n' + v.text;
+        if (preview !== stamp) {
+          const result = await api('inventory.import', { format: v.format, text: v.text, preview: true });
+          const box = form.querySelector('[data-preview]');
+          box.hidden = false;
+          const kindName = { host: '主机', environment: '环境' };
+          const changeName = { created: '新增', updated: '更新', unchanged: '无变化', create: '新增', update: '更新', none: '无变化' };
+          const changes = arr(result?.changes);
+          box.innerHTML = '<h3>导入预览</h3><p>新增 ' + e(result?.created ?? 0) + ' · 更新 ' + e(result?.updated ?? 0) + ' · 无变化 ' + e(result?.unchanged ?? 0) + '</p>' +
+            (changes.length ? table(['类型', '名称', '变更'], changes.slice(0, 60).map(row => [e(kindName[row.kind] || row.kind), e(row.name || row.id), e(changeName[row.action] || row.action)]), '') : '') +
+            (changes.length > 60 ? '<p class="de-note">仅显示前 60 项；上方统计包含全部变更。</p>' : '') +
+            arr(result?.warnings).map(w => '<p class="de-note">' + e(w) + '</p>').join('');
+          preview = stamp;
+          form.querySelector('[type=submit]').textContent = '确认导入';
+          return;
+        }
+        await api('inventory.import', { format: v.format, text: v.text, preview: false });
+        await saved('环境资产已导入');
+      },
+      true
+    );
+    const form = body.querySelector('form');
+    const invalidate = () => { preview = ''; body.querySelector('[data-preview]').hidden = true; body.querySelector('[type=submit]').textContent = '预览变更'; };
+    form.elements.text.oninput = invalidate;
+    form.elements.format.onchange = invalidate;
+    body.querySelector('[data-picker]').onchange = async ev => {
+      try {
+        const file = ev.target.files[0];
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024) throw Error('清单超过 5 MiB，请分批导入');
+        const content = await file.text();
+        form.elements.text.value = content;
+        form.elements.format.value = file.name.toLowerCase().endsWith('.csv') ? 'csv' : 'json';
+        invalidate();
+      } catch (ex) { report(ex); }
+    };
+  }
+
+  function inventoryOut() {
+    bindForm('导出环境资产', field('清单格式', select('format', [['json', 'JSON（结构化清单）'], ['csv', 'CSV（逗号分隔表）']], 'json')), '导出文件', async v => {
+      const result = await api('inventory.export', { format: v.format });
+      const text = typeof result === 'string' ? result : result?.text;
+      if (typeof text !== 'string') throw Error('导出未返回可下载的清单');
+      saveFile(text, 'dsh-inventory.' + v.format, v.format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json');
+      closeDialog();
+    });
+  }
+
+  function environmentWorkspaces(panel, env, picking = false) {
+    if (!data().workspaceAvailable) {
+      panel.innerHTML = '<h2>绑定工作区 · ' + e(env.name) + '</h2><p class="de-note">在 DSH（DeepSeek Harness）中启用插件后，可为此环境添加或移除工作区。</p>';
+      return;
+    }
+    const current = () => main.contains(panel);
+    function describeRow(w) {
+      const name = w.name === w.path ? w.path?.split(/[\\/]/).filter(Boolean).at(-1) : w.name;
+      const detail = [w.path || w.id, w.available === false ? '已不在宿主工作区列表' : null].filter(Boolean).join(' · ');
+      return '<span class="de-ws-name"><strong>' + e(name || w.id) + '</strong><small>' + e(detail) + '</small></span>';
+    }
+    function render(state, isPicking = false, selection = [], message = '') {
+      if (!current()) return;
+      if (state?.envId !== env.id || !Array.isArray(state.bound) || !Array.isArray(state.choices)) throw Error('未取得当前环境的工作区绑定');
+      const boundIds = new Set(state.bound.map(w => w.id));
+      const choices = state.choices.filter(w => !boundIds.has(w.id));
+      const adding = isPicking && choices.length > 0;
+      panel.innerHTML =
+        '<div class="de-section-head"><h2>绑定工作区 · ' + e(env.name) + '</h2>' + (!adding && choices.length ? action('ws-add', '添加工作区', 'de-primary de-sm') : '') + '</div>' +
+        (state.bound.length
+          ? '<ul class="de-list de-ws-list">' + state.bound.map(w => '<li>' + describeRow(w) + link('ws-remove', w.id, '解除绑定', 'de-destructive') + '</li>').join('') + '</ul>'
+          : '<p class="de-note">' + (!state.choices.length ? '尚无工作区可选，可先在 DSH 中创建工作区。' : '此环境尚未绑定任何工作区。') + '</p>') +
+        (adding
+          ? '<fieldset class="de-ws-picker"><legend>选择要添加的工作区</legend><div class="de-ws-options">' +
+            choices.map(w => '<label><input type="checkbox" name="addWorkspace" value="' + e(w.id) + '"' + (selection.includes(w.id) ? ' checked' : '') + '>' + describeRow(w) + '</label>').join('') +
+            '</div><div class="de-form-foot">' + action('ws-cancel', '取消') + action('ws-save', '添加所选工作区', 'de-primary') + '</div></fieldset>'
+          : '') +
+        (message ? '<p class="de-error-text" role="alert">' + e(message) + '</p>' : '');
+
+      on(panel, 'ws-add', () => render(state, true));
+      on(panel, 'ws-cancel', () => render(state));
+      rows(panel, {
+        'ws-remove': id => {
+          const w = matches(state.bound, id);
+          confirm('解除工作区绑定', '解除「' + (w.name || w.id) + '」与环境「' + env.name + '」的绑定？此工作区的对话将失去对该环境的访问，相关对话连接会断开。环境资产和其他工作区的绑定会保留。', '解除绑定', async (_values, form) => {
+            await api('workspace.unbind', { envId: env.id, workspaceId: id });
+            if (current()) {
+              if (form.isConnected && form.closest('dialog')?.open) closeDialog();
+              await refresh();
+              feedback('已解除工作区绑定');
+            }
+          });
+        }
+      });
+      if (!adding) return;
+      const inputs = Array.from(panel.querySelectorAll('[name=addWorkspace]'));
+      const save = panel.querySelector('[data-action=ws-save]');
+      const selected = () => inputs.filter(el => el.checked).map(el => el.value);
+      const changed = () => {
+        const count = selected().length;
+        save.disabled = !count;
+        save.textContent = count ? '添加所选工作区（' + count + '）' : '添加所选工作区';
+      };
+      inputs.forEach(el => { el.onchange = changed; });
+      changed();
+      on(panel, 'ws-save', async () => {
+        if (save.disabled) return;
+        const ids = selected();
+        panel.querySelectorAll('button,input').forEach(el => { el.disabled = true; });
+        let latest = state;
+        try {
+          for (const workspaceId of ids) latest = await api('workspace.bind', { envId: env.id, workspaceId });
+          if (current()) { await refresh(); feedback('已为「' + env.name + '」添加 ' + ids.length + ' 个工作区'); }
+        } catch (error) {
+          if (!current()) return;
+          try { latest = await api('workspace.describe', { envId: env.id }); } catch { /* Keep last confirmed state. */ }
+          const remaining = ids.filter(id => !latest.bound.some(w => w.id === id));
+          const completed = ids.length - remaining.length;
+          if (!remaining.length) { await refresh(); feedback('已为「' + env.name + '」添加 ' + completed + ' 个工作区'); return; }
+          render(latest, true, remaining, '添加未完成。' + (completed ? '已保存 ' + completed + ' 项。' : '') + (error?.message || String(error)));
         }
       });
     }
-    async function load(){
-      panel.innerHTML='<h2>绑定工作区</h2><p role="status">正在读取…</p>';
-      try{render(await api('workspace.describe',{envId:env.id}),picking);}
-      catch(error){
-        if(!current())return;
-        panel.innerHTML='<h2>绑定工作区</h2><p class="de-error-text" role="alert">'+e(error?.message||error)+'</p>'+action('ws-retry','重试');
-        on(panel,'ws-retry',load);
+    async function load() {
+      panel.innerHTML = '<h2>绑定工作区 · ' + e(env.name) + '</h2><p class="de-note" role="status">正在读取…</p>';
+      try { render(await api('workspace.describe', { envId: env.id }), picking); }
+      catch (error) {
+        if (!current()) return;
+        panel.innerHTML = '<h2>绑定工作区 · ' + e(env.name) + '</h2><p class="de-error-text" role="alert">' + e(error?.message || error) + '</p>' + action('ws-retry', '重试');
+        on(panel, 'ws-retry', load);
       }
     }
     load();
   }
-  let assetView='envs',assetTab='hosts',envQuery='';
-  const importUI={api,dialog,closeDialog,refresh,feedback,e,action,select,field,on,fromFile:inventoryIn,
-    targets:()=>arr(data().inventory?.targets)};
-  function pickWorkspace(id=''){
-    if(id){envFilter=id;assetTab='workspaces';assets(true);return;}
-    const envs=arr(data().environments);
-    if(!envs.length){environmentForm();return;}
-    bindForm('绑定工作区',field('目标环境（必选）',select('envId',[['','请选择目标环境'],...options(envs)],'','required'),
-      '下一步可一次选择多个工作区。'),'选择工作区',async v=>{closeDialog();pickWorkspace(v.envId);});
-  }
-  function assets(picking=false){
-    const ds=data(),envs=arr(ds.environments);
-    const current=matches(envs,envFilter);
-    if(!current)envFilter='';
-    const local=current?assetTab:assetView;
-    const tabs=current?[['hosts','主机'],['workspaces','工作区绑定'],['sources','来源与导入'],['settings','环境设置']]:
-      [['envs','环境列表'],['all','全部主机']];
-    main.innerHTML=(current?'<p>'+action('back','返回环境列表')+'</p>':'')+
-      head(current?current.name:'环境资产',(current?'':action('env','新增环境'))+action('import','导入资产')+action('bind','绑定工作区','de-primary'))+
-      '<p class="de-note">'+(current?'当前操作范围：'+e(current.name):'查看环境、可用来源和已绑定的工作区。选择环境可以管理其中的主机。')+'</p>'+
-      navTabs(tabs,local)+'<section class="de-box de-assets-panel" data-content></section>';
-    const panel=main.querySelector('[data-content]');
-    main.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{if(current)assetTab=b.dataset.tab;else assetView=b.dataset.tab;assets();});
-    on(main,'back',()=>{envFilter='';assetView='envs';assets();});
-    on(main,'env',()=>environmentForm());on(main,'import',()=>openSourceImport(importUI,{envId:envFilter}));
-    on(main,'bind',()=>pickWorkspace(envFilter));
-    if(local==='envs'){
-      panel.innerHTML='<div class="de-section-head"><h2>环境列表</h2><input type="search" data-env-search placeholder="搜索环境名称" aria-label="搜索环境名称"></div><div data-env-list></div>';
-      const input=panel.querySelector('[data-env-search]'),part=panel.querySelector('[data-env-list]');input.value=envQuery;
-      const fill=()=>{
-        const counts=new Map();for(const host of arr(ds.hosts))counts.set(host.envId,(counts.get(host.envId)||0)+1);
-        part.innerHTML=table(['环境名称','主机','可用来源插件','已绑定工作区','操作'],envs.filter(v=>v.name.includes(envQuery.trim())).map(env=>{
-          const ws=ds.workspaceBindings?.[env.id]||[];
-          return [link('open',env.id,env.name),e(counts.get(env.id)||0),e(arr(ds.providers).filter(p=>p.environmentIds.includes(env.id)).map(p=>p.name||p.id).join('、')||'—'),
-            ws.length?e(ws.slice(0,2).map(w=>w.name).join('、'))+(ws.length>2?' '+link('workspaces',env.id,'共 '+ws.length+' 个'):''):
-            (ds.workspaceAvailable?'尚未绑定':'宿主工作区未连接'),link('bind',env.id,'绑定工作区')];
-        }),envs.length?'没有匹配的环境。':'暂无环境。请先新增环境。');
-        rows(part,{open:id=>{envFilter=id;assetTab='hosts';query='';assets();},bind:pickWorkspace,workspaces:id=>{envFilter=id;assetTab='workspaces';assets();}});
-      };
-      fill();input.oninput=()=>{envQuery=input.value;fill();};return;
-    }
-    if(local==='workspaces'){environmentWorkspaces(panel,current,picking);return;}
-    if(local==='settings'){
-      panel.innerHTML=head('环境设置',action('env-edit','编辑环境名称')+action('env-delete','删除此环境','de-danger'));
-      on(panel,'env-delete',()=>deleteAsset('environment',envFilter));on(panel,'env-edit',()=>environmentForm(current));return;
-    }
-    if(local==='sources'){
-      const targets=arr(ds.inventory?.targets).filter(t=>t.envId===envFilter);
-      panel.innerHTML='<h2>来源与导入</h2><p>重新导入和清空仅作用于该来源在当前环境中的主机。</p>'+
-        table(['来源','主机数','环境版本','接入状态','操作'],targets.map(t=>[e(t.sourceName),e(arr(ds.hosts).filter(h=>h.envId===envFilter&&h.source===t.source).length),e(t.version||'—'),
-          e(!t.connected?'来源离线':!t.pull?'由来源插件推送':!t.mapped?'请到来源插件配置采集范围':'支持重新导入'),
-          '<div class="de-row-actions">'+(t.connected&&t.pull&&t.mapped?link('pull',t.source,'重新导入'):'')+link('history',t.source,'导入记录')+link('clear',t.source,'清空本来源')+'</div>']),
-          '暂无获准写入此环境的来源。可在“管理 → 插件接入”配置。');
-      rows(panel,{pull:source=>openSourceImport(importUI,{source,envId:envFilter}),clear:source=>openSourceImport(importUI,{source,envId:envFilter,mode:'clear'}),
-        history:async source=>{
-          const envId=envFilter,list=await api('import.history',{source,envId});
-          if(!panel.isConnected)return;
-          const status={preview:'待确认',committed:'已提交',failed:'失败',expired:'预览已过期',collecting:'正在采集',interrupted:'采集中断',cancelled:'已取消'};
-          const body=dialog('导入记录 · '+current.name,table(['请求编号','状态','结果','操作'],list.map(r=>[e(r.requestId),e(status[r.status]||r.status),
-            e(r.message||(r.version!=null?'环境版本 '+r.version:'—')),link('inspect',r.requestId,'查看或恢复')]),'此来源在该环境暂无逐环境导入记录。'),true);
-          rows(body,{inspect:resume=>openSourceImport(importUI,{source,envId,resume})});
-        }});return;
-    }
-    panel.innerHTML='<div class="de-section-head"><h2>'+e(current?'环境主机':'全部主机')+'</h2>'+action('host','新增主机','de-primary')+'</div>'+
-      '<div class="de-filter"><input data-search type="search" placeholder="搜索主机、地址或环境" aria-label="搜索主机" value="'+e(query)+'"></div><div data-table></div>'+
-      '<details class="de-asset-tools"><summary>资产工具（文件清单、全局指纹策略）</summary><div class="de-actions">'+action('in','从文件导入')+
-      action('out','导出资产文件')+action('first-use-trust','全局首次指纹：'+(ds.firstUseTrust?'自动信任':'人工核验'))+'</div></details>';
-    const fill=()=>{
-      const list=arr(ds.hosts).filter(h=>(!envFilter||h.envId===envFilter)&&(h.name+' '+h.address+' '+label(envs,h.envId)).toLowerCase().includes(query.trim().toLowerCase()));
-      const part=main.querySelector('[data-table]');
-      part.innerHTML=table(['主机','地址','环境','类型','登录状态','操作'],list.map(h=>{
-        const ready=arr(h.identities).some(i=>i.authMode==='hostPassword'||(i.credentialId&&matches(arr(ds.credentials),i.credentialId)));
-        const state=ready?(h.hostKey?'可连接':ds.firstUseTrust?'AI 首次连接自动信任':'首次登录待确认指纹'):'待配置登录账号或凭据';
-        return ['<strong>'+e(h.name)+'</strong><small>'+e(!h.source||h.source==='manual'?'手动维护':label(ds.providers,h.source))+'</small>','<code>'+e(h.address)+':'+e(h.port)+'</code>',e(label(envs,h.envId)),h.kind==='physical'?'物理机':'虚拟机',state,'<div class="de-row-actions">'+(ready?link('login',h.id,'登录'):'')+link('edit',h.id,h.source&&h.source!=='manual'?'登录设置':'编辑')+link('trust',h.id,'核对指纹')+link('access',h.id,'节点授权')+'<button type="button" class="de-link de-destructive" data-row-action="delete" data-key="'+e(h.id)+'">删除</button></div>'];
-      }),ds.hosts?.length?'没有匹配的主机。':'尚无主机。新建环境并添加主机，或导入已有清单。');
-      rows(part,{edit:id=>hostForm(host(id)),login:id=>go('terminal',{initialHostId:id}),trust:id=>trust(host(id)),access:accessHost,delete:id=>deleteAsset('host',id)});
-    };
-    fill();main.querySelector('[data-search]').oninput=ev=>{query=ev.target.value;fill();};
-    on(main,'first-use-trust',()=>{
-      const enabled=!ds.firstUseTrust;
-      confirm('首次连接指纹策略',enabled?'允许 AI 会话访问已登记节点时，自动记录尚未保存的首次服务器指纹。不额外弹出指纹确认；原节点授权仍生效。首次密钥没有独立验证，建议仅在可信网络中使用。后续指纹不一致必须人工核验。':'恢复首次指纹人工核验。已经保存的指纹不变，后续仍严格核对。',enabled?'启用首次自动信任':'恢复人工核验',async()=>{
-        await api('host.key.firstUse',{enabled});await saved('首次指纹策略已保存');
-      });
+
+  const importUI = {
+    api, dialog, closeDialog, refresh, feedback, e, action, select, field, on,
+    fromFile: inventoryIn,
+    targets: () => arr(data().inventory?.targets)
+  };
+
+  // ==================== Page 1: 环境资产 (assets) ====================
+  function assets(picking = false) {
+    clearCountdown();
+    const ds = data();
+    const envs = arr(ds.environments);
+    const activeScope = scope();
+    const currentEnv = activeScope ? matches(envs, activeScope) : null;
+    const scopedHosts = arr(ds.hosts).filter(h => !activeScope || h.envId === activeScope);
+    const readyCount = scopedHosts.filter(h => hostReady(h, ds) && h.hostKey).length;
+    const attentionCount = scopedHosts.length - readyCount;
+    const scopedHostIds = new Set(scopedHosts.map(h => h.id));
+    const activeConnCount =
+      arr(ds.connections).filter(c => scopedHostIds.has(c.hostId) && c.state !== 'closed' && c.online !== false).length +
+      arr(ds.terminals).filter(t => scopedHostIds.has(t.hostId) && !t.managedConnectionId && !t.shared && t.state !== 'closed' && t.online !== false && !t.closed).length;
+
+    const subtitle = currentEnv
+      ? '当前浏览范围：' + currentEnv.name + ' · 共 ' + scopedHosts.length + ' 台主机'
+      : '集中管理全部环境、主机资产、工作区绑定与来源同步。可通过顶部「浏览范围」切换单环境视角。';
+
+    main.innerHTML = '<div class="de-container">' +
+      head(currentEnv ? currentEnv.name : '环境资产', subtitle,
+        action('env', '新增环境') +
+        action('import', '导入资产') +
+        action('host', '新增主机', 'de-primary')) +
+      '<section class="de-metrics" aria-label="资产概览">' +
+        '<div class="de-metric"><div class="de-metric-label">主机总数</div><div class="de-metric-value">' + scopedHosts.length + '</div><div class="de-metric-sub">' + e(currentEnv ? currentEnv.name : envs.length + ' 个环境') + '</div></div>' +
+        '<div class="de-metric"><div class="de-metric-label">已核验可连</div><div class="de-metric-value de-ok">' + readyCount + '</div><div class="de-metric-sub">已保存指纹与登录凭据</div></div>' +
+        '<div class="de-metric"><div class="de-metric-label">待核验 / 待配置</div><div class="de-metric-value' + (attentionCount ? ' de-warn' : '') + '">' + attentionCount + '</div><div class="de-metric-sub">首次指纹或缺少凭据</div></div>' +
+        '<div class="de-metric"><div class="de-metric-label">活跃连接</div><div class="de-metric-value">' + activeConnCount + '</div><div class="de-metric-sub">对话共享与人工终端</div></div>' +
+      '</section>' +
+      navTabs([['hosts', '主机清单'], ['workspaces', '环境与工作区'], ['sources', '来源与导入']], assetTab) +
+      '<div data-assets-panel></div></div>';
+
+    main.querySelectorAll('[data-tab]').forEach(b => {
+      b.onclick = () => { assetTab = b.dataset.tab; assets(); };
     });
-    on(main,'host',()=>hostForm());on(main,'in',inventoryIn);on(main,'out',inventoryOut);
-  }
-  function credentials(){
-    main.innerHTML=head('共享登录凭据',action('new','新增共享凭据','de-primary'))+
-      table(['名称','认证方式','版本','操作'],arr(data().credentials).map(c=>[e(c.name),c.type==='password'?'密码':'私钥',e(c.revision??'—'),link('edit',c.id,'更新凭据')]),'暂无共享凭据。每台主机也可在环境资产中单独设置账号密码。');
-    on(main,'new',()=>credentialForm());rows(main,{edit:id=>credentialForm(matches(data().credentials,id))});
-  }
-  function shortcutsForm(item){
-    bindForm(item?'编辑快捷命令':'新增快捷命令',
-      field('名称',input('name',item?.name,'required'))+field('作用范围',select('scope',scopeOptions(),item?.scope||'global'))+
-      field('命令',input('command',item?.command,'required spellcheck="false" class="de-mono"'),'快捷命令仍须满足目标主机的命令策略。'),
-      '保存',async v=>{await api('shortcut.put',{shortcut:{...(item?{id:item.id}:{}),name:v.name.trim(),command:v.command.trim(),scope:v.scope}});await saved('快捷命令已保存');});
-  }
-  function commands(){
-    const ds=data(),scopes=scopeOptions();if(!scopes.some(([id])=>id===policyScope))policyScope='global';
-    main.innerHTML=head('命令与策略',commandTab==='quick'?action('new','新增快捷命令','de-primary'):'')+
-      navTabs([['quick','快捷命令'],['policy','命令策略']],commandTab)+'<section data-command></section>';
-    main.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{commandTab=b.dataset.tab;commands();});
-    const panel=main.querySelector('[data-command]');
-    if(commandTab==='quick'){
-      panel.innerHTML=table(['名称','命令','作用范围','操作'],arr(ds.shortcuts).map(s=>[e(s.name),'<code>'+e(s.command)+'</code>',e(scopes.find(x=>x[0]===s.scope)?.[1]||s.scope),link('edit',s.id,'编辑')]),'暂无快捷命令。');
-      on(main,'new',()=>shortcutsForm());rows(main,{edit:id=>shortcutsForm(matches(ds.shortcuts,id))});return;
-    }
-    const rule=ds.policies?.[policyScope]||{};
-    panel.innerHTML='<form class="de-box">'+field('作用范围',select('scope',scopes,policyScope))+
-      '<div class="de-grid">'+field('黑名单（每行一条）',textarea('deny',arr(rule.deny).join('\n'),'class="de-mono" rows="5"'))+
-      field('白名单（每行一条）',textarea('allow',arr(rule.allow).join('\n'),'class="de-mono" rows="5"'))+'</div>'+
-      '<label><input type="checkbox" name="allowEnabled" '+(rule.allowEnabled?'checked':'')+'> 启用此范围的白名单</label>'+
-      field('强制人工审批规则（每行一条）',textarea('requireApproval',arr(rule.requireApproval).join('\n'),'class="de-mono" rows="5"'),'规则叠加，匹配任一范围或无法静态核对时要求人工审批，不会解除命令访问限制。填写大写 ALL 表示任意命令都要求人工审批。')+
-      (policyScope==='global'?'<label><input type="checkbox" name="forceAllApproval" '+(rule.forceAllApproval?'checked':'')+'> 全量命令人工审批</label><br><label><input type="checkbox" name="aiReviewEnabled" '+(rule.aiReviewEnabled?'checked':'')+'> 启用独立 AI 风险评估（跟随当前会话模型）</label><p class="de-note">模型评估不授予新的执行权限；仅已获准的免审范围可直接执行。免审批规则文件写入 ALL 时，评估覆盖全部命令，即全量 AI 审批。风险不明时交由人工确认。</p>':'')+
-      '<p class="de-note">命中任一范围的黑名单即拦截，填写大写 ALL 表示拦截任意命令。已启用且非空的白名单须逐层满足，填写大写 ALL 表示允许任意命令。白名单留空时，仅过滤黑名单。</p>'+
-      '<div class="de-form-foot"><button type="submit" class="de-btn de-primary">保存策略</button></div></form>';
-    const config=ds.approvalExemptions;
-    if(config){
-      const configStatus={active:'已生效',empty:'无可用免审规则',missing:'文件缺失，配置免审已停用',invalid:'配置无效，配置免审已停用'};
-      const box=document.createElement('section');
-      box.className='de-box';
-      box.innerHTML='<h3>免审批规则文件</h3><p><code data-path style="overflow-wrap:anywhere"></code></p>'+
-        '<p role="status"></p><p class="de-note">在宿主机编辑此文件。保存后下一次调用即使用新配置。获准使用此文件的对话可免审执行匹配的命令。写入 ALL 即进入免审黑名单模式，可用 !/绝对路径（含通配符）排除不支持免审的命令；被排除命令仅首次需人工确认，审批时可选「本会话允许此命令」以在同会话复用结论。黑白名单和强制人工审批规则始终生效。</p>'+
-        action('refresh-exemptions','刷新状态');
-      const showStatus=info=>{
-        box.querySelector('[data-path]').textContent=info.path;
-        box.querySelector('[role=status]').textContent=(configStatus[info.status]||'状态未知')+(info.detail?' · '+info.detail:'')+
-          (info.all?(info.openAll?' · 含 ALL：全部命令免审（含无法静态核对的行）':' · 含 ALL：仅可静态核对的命令免审'):'');
+    on(main, 'env', () => environmentForm());
+    on(main, 'import', () => openSourceImport(importUI, { envId: activeScope }));
+    on(main, 'host', () => hostForm());
+
+    const panel = main.querySelector('[data-assets-panel]');
+
+    if (assetTab === 'hosts') {
+      panel.innerHTML =
+        '<div class="de-filter">' +
+          '<input data-search type="search" placeholder="搜索主机名称、地址、环境或来源" aria-label="搜索主机" value="' + e(hostQuery) + '">' +
+          select('stateFilter', [['all', '全部状态'], ['ready', '已核验可连'], ['attention', '待核验或配置'], ['manual', '仅手工维护'], ['provider', '仅来源导入']], hostStateFilter, 'aria-label="按状态筛选"') +
+          (currentEnv ? action('env-edit', '改名此环境', 'de-sm') + action('env-delete', '删除此环境', 'de-danger de-sm') : '') +
+        '</div>' +
+        '<div data-host-table></div>' +
+        '<details class="de-asset-tools"><summary>资产工具（文件导入导出、全局首次指纹策略）</summary><div class="de-actions">' +
+          action('in', '从文件导入（JSON / CSV）', 'de-sm') +
+          action('out', '导出资产文件', 'de-sm') +
+          action('first-use-trust', '全局首次指纹：' + (ds.firstUseTrust ? '自动信任' : '人工核验'), 'de-sm') +
+        '</div></details>';
+
+      const fill = () => {
+        const q = hostQuery.trim().toLowerCase();
+        const list = scopedHosts.filter(h => {
+          const st = hostStatusInfo(h, ds);
+          if (hostStateFilter === 'ready' && st.key !== 'ready') return false;
+          if (hostStateFilter === 'attention' && st.key === 'ready') return false;
+          if (hostStateFilter === 'manual' && h.source && h.source !== 'manual') return false;
+          if (hostStateFilter === 'provider' && (!h.source || h.source === 'manual')) return false;
+          if (!q) return true;
+          const hay = [h.name, h.address, String(h.port), label(envs, h.envId), !h.source || h.source === 'manual' ? '手工维护' : label(ds.providers, h.source)].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
+        const part = panel.querySelector('[data-host-table]');
+        part.innerHTML = table(
+          ['主机', '地址端口', '所属环境', '类型', '登录状态', '操作'],
+          list.map(h => {
+            const ready = hostReady(h, ds);
+            const st = hostStatusInfo(h, ds);
+            const srcLabel = !h.source || h.source === 'manual' ? '手工维护' : label(ds.providers, h.source);
+            return [
+              '<strong>' + e(h.name) + '</strong><small>' + e(srcLabel) + ' · ' + e(arr(h.identities).length) + ' 个账号</small>',
+              '<code>' + e(h.address) + ':' + e(h.port) + '</code>',
+              e(label(envs, h.envId)),
+              h.kind === 'physical' ? '物理机' : '虚拟机',
+              '<span class="' + st.cls + '">' + e(st.text) + '</span>',
+              '<div class="de-row-actions">' +
+                (ready ? link('login', h.id, '连接') : '') +
+                link('detail', h.id, '详情') +
+                link('trust', h.id, '核对指纹') +
+                link('access', h.id, '节点授权') +
+                link('edit', h.id, h.source && h.source !== 'manual' ? '登录设置' : '编辑') +
+                link('delete', h.id, '删除', 'de-destructive') +
+              '</div>'
+            ];
+          }),
+          scopedHosts.length ? '没有匹配筛选条件的主机。' : '当前范围尚无主机。点击右上角「新增主机」或「导入资产」开始配置。'
+        );
+        rows(part, {
+          login: id => go('terminal', { initialHostId: id }),
+          detail: id => hostDetail(id),
+          edit: id => hostForm(host(id)),
+          trust: id => trust(host(id)),
+          access: id => accessHost(id),
+          delete: id => deleteAsset('host', id)
+        });
       };
-      showStatus(config);panel.append(box);
-      on(box,'refresh-exemptions',async()=>{showStatus((await api('snapshot',{})).approvalExemptions);});
-    }
-    const form=panel.querySelector('form');form.elements.scope.onchange=()=>{policyScope=form.elements.scope.value;commands();};
-    if(arr(ds.hosts).length) {
-      const checker=document.createElement('details');
-      checker.className='de-box';
-      checker.innerHTML='<summary>检查一条命令</summary><form>'+field('目标主机',select('host',ds.hosts.map(h=>[h.id,h.name||h.address||h.id]),policyScope.startsWith('host:')?policyScope.slice(5):''))+
-        field('完整命令',input('command','','required maxlength="2048" spellcheck="false" placeholder="ls -la /tmp"'))+
-        '<button type="submit" class="de-btn">检查已保存策略</button><p role="status"></p></form>';
-      panel.append(checker);
-      const check=checker.querySelector('form'),message=check.querySelector('[role=status]');
-      check.onsubmit=async event=>{
-        event.preventDefault();
-        const request={hostId:check.elements.host.value,command:check.elements.command.value};
-        check.querySelector('button').disabled=true;
-        try {
-          const result=await api('policy.check',request);
-          const label=result.allowed?'命令策略允许':'命令策略拦截';
-          message.textContent=label+(result.reason?'。'+result.reason:'')+(result.approval?.required?'；'+result.approval.reason:'');
-        } catch(error){message.textContent=error?.message||String(error);}
-        finally {check.querySelector('button').disabled=false;}
-      };
-    }
-    form.onsubmit=async ev=>{ev.preventDefault();const b=form.querySelector('[type=submit]');b.disabled=true;try{await api('policy.set',{scope:policyScope,rule:{deny:lines(form.elements.deny.value),allow:lines(form.elements.allow.value),allowEnabled:form.elements.allowEnabled.checked,requireApproval:lines(form.elements.requireApproval.value),...(policyScope==='global'?{forceAllApproval:form.elements.forceAllApproval.checked,aiReviewEnabled:form.elements.aiReviewEnabled.checked}:{})}});await refresh();feedback('策略已保存');}catch(ex){report(ex);}finally{b.disabled=false;}};
-  }
-  function accessHost(id) {
-    const ds=data(),h=host(id);if(!h)throw Error('主机已不存在');
-    const mode=ds.nodeModes?.[id]||ds.modes?.[id]||'ask', grants=arr(ds.grants).filter(g=>g.hostId===id),except=arr(ds.exceptions).filter(g=>g.hostId===id),pending=arr(ds.pending).filter(r=>r.hostId===id);
-    const online=g=>arr(ds.connections).some(c=>c.hostId===id&&(c.chatId||c.chat)===(g.chatId||g.chat)&&c.identityId===g.identityId&&c.state!=='closed'&&c.online!==false);
-    const scopeList=(items,key)=>items.map((g,i)=>{
-      const hasScope=key!=='restore' && g.taskScope?.kind==='configured-commands';
-      const remembered=key!=='restore' ? Number(g.approvedCommands||0) : 0;
-      const scope=hasScope?'按配置免审'+(g.taskScope.includeRoot?'（含管理员）':''):'仅节点接入';
-      const meta=[scope,remembered?'已记 '+remembered+' 条命令':'',online(g)?'已连接':'未连接'].filter(Boolean).join(' · ');
-      return '<li><div><strong>'+e(chatName(g))+'</strong><small>'+e(g.user||g.identityId)+' · '+
-        (key==='restore'?'已撤销':meta)+'</small></div><div class="de-row-actions">'+
-        (hasScope?link('revokeScope',i,'撤销配置免审'):'')+
-        (remembered?link('revokeCommands',i,'撤销已记命令'):'')+
-        (key==='restore'&&mode==='deny'?'':link(key,i,key==='restore'?'恢复节点接入':'撤销节点接入'))+'</div></li>';
-    }).join('');
-    const body=dialog('节点授权','<p class="de-node-top"><strong>'+e(h.name)+'</strong> · '+e(label(ds.environments,h.envId))+' · '+e(h.address)+'</p>'+
-      '<h3>对话访问方式</h3><div class="de-rule">'+Object.entries(modes).map(([k,t])=>'<label class="de-mode"><input type="radio" name="mode" value="'+k+'"'+(mode===k?' checked':'')+'><span><strong>'+t+'</strong><small>'+modesInfo[k]+'</small></span></label>').join('')+'</div>'+
-      '<div data-change hidden><p data-impact></p>'+action('save','确认更改','de-primary')+'</div><hr class="de-sep">'+
-      '<h3>已授权会话 · '+new Set(grants.map(g=>g.chatId||g.chat)).size+'</h3>'+(grants.length?'<ul class="de-list">'+scopeList(grants,'revoke')+'</ul>':'<p>暂无已授权会话。</p>')+
-      (pending.length?'<h3>待处理申请</h3><ul class="de-list">'+pending.map(r=>'<li><div><strong>'+e(chatName(r))+'</strong><small>'+e(r.user||r.identityId)+'</small></div>'+link('decide',r.id,'处理')+'</li>').join('')+'</ul>':'')+
-      (except.length?'<h3>已撤销</h3><ul class="de-list">'+scopeList(except,'restore')+'</ul>':''));
-    const chosen=()=>body.querySelector('[name=mode]:checked').value;
-    body.querySelectorAll('[name=mode]').forEach(r=>r.onchange=()=>{
-      body.querySelector('[data-change]').hidden=chosen()===mode;
-      const copy={all:'确认后，符合条件的现有及未来对话可自动使用此节点的默认账号。',deny:'确认后，该节点待处理申请失效，受管连接立即断开。',ask:'恢复逐会话授权。仅通过“全部授权”获得访问资格的会话，下次访问需要重新申请。'};
-      body.querySelector('[data-impact]').textContent=copy[chosen()];
-    });
-    on(body,'save',async()=>{const selected=chosen();await api('access.mode',{hostId:id,mode:selected});await refresh();accessHost(id);feedback('节点访问方式已更新');});
-    const grantChange=(method,row)=>{
-      if(!row)throw Error('该授权已发生变化，请重新打开节点授权');
-      const caption={restore:'恢复节点接入',revoke:'撤销节点接入',revokeScope:'撤销配置免审',revokeCommands:'撤销已记命令'}[method];
-      const impact={restore:'该对话将重新获得此账号的接入权限。',revoke:'撤销此账号的接入、免审与已记命令授权，并断开连接。',
-        revokeScope:'撤销该对话在此账号上的免审授权。节点接入许可继续有效。',
-        revokeCommands:'撤销该对话在此账号上记住的单命令复用审批，后续再次执行需重新确认。'}[method];
-      confirm(caption,chatName(row)+' · '+(row.user||row.identityId)+'@'+h.name+'。'+impact,caption,async()=>{
-        await api('access.'+method,targetBody(row));await refresh();accessHost(id);feedback('授权已更新');
-      });
-    };
-    rows(body,{revoke:n=>grantChange('revoke',grants[Number(n)]),revokeScope:n=>grantChange('revokeScope',grants[Number(n)]),
-      revokeCommands:n=>grantChange('revokeCommands',grants[Number(n)]),
-      restore:n=>grantChange('restore',except[Number(n)]),decide:key=>requestForm(arr(ds.pending).find(r=>r.id===key))});
-  }
-  function showRequestAction(row){
-    const value=row.action;
-    if(typeof value==='string')return value;
-    if(value?.command)return value.command;
-    if(row.command)return row.command;
-    return value?.kind==='connect'?'接入节点':[value?.kind,value?.path].filter(Boolean).join(' ')||'接入节点';
-  }
-  function requestForm(req) {
-    if(!req){feedback('这项请求已处理或失效');return;}
-    const h=host(req.hostId), a=req.action||{};
-    const switching=a.kind==='elevate'||a.kind==='switch_root';
-    const plan=a.kind==='command_plan',input=a.kind==='terminal_reply',once=a.kind==='run'||switching||input;
-    const canRemember=a.kind==='run' && (req.allowSessionRemember===true || a.allowSessionRemember===true);
-    const proposal=req.scopeOffer||a.scopeOffer;
-    const offer=proposal?.kind==='configured-commands'?proposal:null;
-    const needsRoot=switching || (a.expectedUser==='root' && req.user!=='root');
-    const rootOption=!!(offer?.rootRevision && offer.rootCommand);
-    const details=[['当前对话',chatName(req)],['环境',label(data().environments,h?.envId)],['目标节点',(h?.name||req.hostId)+' · '+(h?.address||'')],['登录账号',req.user||req.identityId]];
-    if(a.approvalReason)details.push(['强制审批原因',a.approvalReason]);
-    if(a.riskReview)details.push(['AI 风险评估',({low:'低风险',high:'存在风险',unknown:'无法确定'}[a.riskReview.level]||'无法确定')+' · '+a.riskReview.reason]);
-    if(req.startupNotice)details.push(['管理员切换',req.startupNotice]);
-    if(a.kind==='connect' && req.grantAccounts)details.push(['可接入账号',req.grantAccounts.join('、')||'账号已变更，请重新申请']);
-    if(plan)details.push(['执行账号',a.expectedUser]);
-    if(once)details.push(['当前账号',a.expectedUser||req.user||req.identityId],[switching?'切换目标':'执行账号',switching?'root':a.expectedUser||req.user||req.identityId]);
-    if(input)details.push(['当前提示',a.prompt],['拟发送',a.replyLabel]);
-    if(offer)details.push(['免审规则文件',offer.configFile]);
-    if(offer?.allCommands)details.push(['免审范围',offer.openAll?'含 ALL：全部命令与应答（未排除项）':'含 ALL：仅可静态核对的命令']);
-    if(a.switchCommand)details.push(['先执行的切换命令',a.switchCommand]);
-    if(req.expiresAt)details.push(['请求有效至',dateText(req.expiresAt)]);
-    const scopeHint=offer?.openAll?'当前文件包含不限参数的 ALL，覆盖全部未排除命令与应答。':offer?.allCommands?'当前文件包含 ALL，仅覆盖可静态核对的命令。':'';
-    const body=dialog(input?'向当前程序发送这次应答？':plan?'允许此命令组？':once?'允许在共享终端执行？':'允许对话接入节点？','<dl class="de-kv">'+details.map(([t,v])=>'<dt>'+e(t)+'</dt><dd>'+e(v)+'</dd>').join('')+'</dl>'+
-      (plan?'<ol aria-label="待授权的命令">'+arr(a.commands).map(command=>'<li><pre class="de-exact-command">'+e(command)+'</pre></li>').join('')+'</ol><p>批准后 5 分钟内，本对话可在此终端按顺序各执行一次。</p>':'')+
-      (once?'<pre class="de-exact-command">'+e(showRequestAction(req))+'</pre>':'')+
-      (rootOption?'<label class="de-mode"><input name="includeRoot" type="checkbox"><span>允许切换到管理员，并以该身份使用免审规则（'+e(offer.rootCommand)+'）</span></label>':'')+
-      (offer?'<p>按配置授权后，本对话中匹配文件规则的命令免逐条审批。'+scopeHint+'黑白名单和强制审批规则仍生效，可在「命令与策略 → 命令策略」核对文件位置。</p>':canRemember?'<p>选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。</p>':a.kind==='connect'?'<p>本次授权允许该对话连接并请求执行命令。</p>':'')+
-      '<div class="de-form-foot">'+action('later','稍后处理')+action('no','拒绝')+
-      action('yes',input?'发送本次应答':plan?'允许此命令组':switching?'仅允许本次切换':once?'仅允许本次执行':offer?'仅允许接入节点':'允许此对话接入',(offer||canRemember)?'':'de-primary')+
-      (canRemember?action('remember','本会话允许此命令',offer?'':'de-primary'):'')+
-      (offer?action('scope','按配置免审','de-primary'):'')+'</div>');
-    on(body,'later',closeDialog);
-    const rootBox=body.querySelector('[name=includeRoot]'),scopeButton=body.querySelector('[data-action=scope]');
-    const updateScope=()=>{
-      if(!scopeButton)return;
-      scopeButton.disabled=needsRoot&&!rootBox?.checked;
-      scopeButton.textContent=(a.kind==='connect'?'允许接入并按配置免审':'按配置免审')+(rootBox?.checked?'（含管理员）':'');
-    };
-    if(rootBox)rootBox.onchange=updateScope;
-    updateScope();
-    const decide=async (allow,{scope=false,rememberCommand=false}={})=>{
-      if(plan&&allow&&arr(a.commands).length<2)throw Error('命令组不完整，请刷新页面。');
-      const includeRoot=!!rootBox?.checked;
-      const buttons=Array.from(body.querySelectorAll('button'));buttons.forEach(b=>b.disabled=true);
-      if(rootBox)rootBox.disabled=true;
-      try{
-        const decision=await api('access.decide',{id:req.id,allow,...(plan&&allow?{reviewedPlan:true}:{}),...(scope?{scope:offer.kind,includeRoot}:{}),...(rememberCommand?{rememberCommand:true}:{})});
-        if(decision.status!==(allow?'approved':'rejected'))throw Error('这项请求已处理或失效，请刷新查看。');
-        await saved(scope?'已授权本对话按配置免审':rememberCommand?'已允许并记住本会话复用此命令':allow?(plan?'已允许此命令组':once?'已允许本次操作':'已允许对话接入'):'已拒绝此次请求');
+      fill();
+      panel.querySelector('[data-search]').oninput = ev => { hostQuery = ev.target.value; fill(); };
+      panel.querySelector('[name=stateFilter]').onchange = ev => { hostStateFilter = ev.target.value; fill(); };
+      on(panel, 'in', inventoryIn);
+      on(panel, 'out', inventoryOut);
+      if (currentEnv) {
+        on(panel, 'env-edit', () => environmentForm(currentEnv));
+        on(panel, 'env-delete', () => deleteAsset('environment', currentEnv.id));
       }
-      catch(ex){buttons.forEach(b=>b.disabled=false);if(rootBox)rootBox.disabled=false;updateScope();throw ex;}
+      on(panel, 'first-use-trust', () => {
+        const enabled = !ds.firstUseTrust;
+        confirm(
+          '首次连接指纹策略',
+          enabled
+            ? '允许 AI 会话访问已登记节点时，自动记录尚未保存的首次服务器指纹。不额外弹出指纹确认；原节点授权仍生效。首次密钥没有独立验证，建议仅在可信网络中使用。后续指纹不一致必须人工核验。'
+            : '恢复首次指纹人工核验。已经保存的指纹不变，后续仍严格核对。',
+          enabled ? '启用首次自动信任' : '恢复人工核验',
+          async () => { await api('host.key.firstUse', { enabled }); await saved('首次指纹策略已保存'); }
+        );
+      });
+      return;
+    }
+
+    if (assetTab === 'workspaces') {
+      const targetEnv = currentEnv || matches(envs, workspaceEnvId) || envs[0] || null;
+      if (targetEnv) workspaceEnvId = targetEnv.id;
+      panel.innerHTML =
+        '<div class="de-box">' +
+          '<div class="de-section-head"><h2>环境列表</h2><input type="search" data-env-search placeholder="搜索环境名称" aria-label="搜索环境名称" value="' + e(envQuery) + '"></div>' +
+          '<div data-env-list style="margin-top:12px"></div>' +
+        '</div>' +
+        '<section class="de-box" data-ws-box></section>';
+
+      const fillEnvs = () => {
+        const counts = new Map();
+        for (const h of arr(ds.hosts)) counts.set(h.envId, (counts.get(h.envId) || 0) + 1);
+        const list = envs.filter(v => !envQuery.trim() || v.name.toLowerCase().includes(envQuery.trim().toLowerCase()));
+        const part = panel.querySelector('[data-env-list]');
+        part.innerHTML = table(
+          ['环境名称', '主机数', '可用来源插件', '已绑定工作区', '操作'],
+          list.map(env => {
+            const ws = ds.workspaceBindings?.[env.id] || [];
+            return [
+              '<strong>' + e(env.name) + '</strong>',
+              '<span class="de-tabular">' + e(counts.get(env.id) || 0) + '</span>',
+              e(arr(ds.providers).filter(p => arr(p.environmentIds).includes(env.id)).map(p => p.name || p.id).join('、') || '—'),
+              ws.length ? e(ws.slice(0, 2).map(w => w.name).join('、')) + (ws.length > 2 ? ' 等 ' + ws.length + ' 个' : '') : (ds.workspaceAvailable ? '尚未绑定' : '宿主未连接'),
+              '<div class="de-row-actions">' +
+                link('scope', env.id, '查看主机') +
+                link('ws', env.id, '管理绑定') +
+                link('edit', env.id, '改名') +
+                link('remove', env.id, '删除', 'de-destructive') +
+              '</div>'
+            ];
+          }),
+          envs.length ? '没有匹配的环境。' : '暂无环境，请先新增环境。'
+        );
+        rows(part, {
+          scope: id => { assetTab = 'hosts'; setScope?.(id); },
+          ws: id => { workspaceEnvId = id; assets(true); },
+          edit: id => environmentForm(matches(envs, id)),
+          remove: id => deleteAsset('environment', id)
+        });
+      };
+      fillEnvs();
+      panel.querySelector('[data-env-search]').oninput = ev => { envQuery = ev.target.value; fillEnvs(); };
+
+      const wsBox = panel.querySelector('[data-ws-box]');
+      if (targetEnv) environmentWorkspaces(wsBox, targetEnv, picking);
+      else wsBox.innerHTML = '<h2>绑定工作区</h2><p class="de-note">请先创建一个环境，再为其绑定工作区。</p>';
+      return;
+    }
+
+    // assetTab === 'sources'
+    const allTargets = arr(ds.inventory?.targets).filter(t => !activeScope || t.envId === activeScope);
+    panel.innerHTML =
+      '<div class="de-box">' +
+        '<div class="de-section-head"><div><h2>来源与导入</h2><p class="de-note">重新导入和清空严格按（来源 × 环境）隔离，不影响手工登记主机或其他来源的节点。</p></div>' +
+          action('providers-go', '管理插件接入', 'de-sm') +
+        '</div>' +
+        '<div data-src-table style="margin-top:12px"></div>' +
+      '</div>';
+    on(panel, 'providers-go', () => go('manage', { tab: 'providers' }));
+    const srcPart = panel.querySelector('[data-src-table]');
+    srcPart.innerHTML = table(
+      ['来源插件', '目标环境', '本来源主机数', '环境版本', '接入状态', '操作'],
+      allTargets.map(t => {
+        const count = arr(ds.hosts).filter(h => h.envId === t.envId && h.source === t.source).length;
+        const stText = !t.connected ? '来源离线' : !t.pull ? '由来源插件推送' : !t.mapped ? '未配置采集范围' : '支持重新导入';
+        const stCls = !t.connected ? 'de-state-err' : !t.mapped ? 'de-state-warn' : 'de-state-ok';
+        const rowKey = t.source + '\n' + t.envId;
+        return [
+          '<strong>' + e(t.sourceName) + '</strong>',
+          e(t.envName || label(envs, t.envId)),
+          '<span class="de-tabular">' + count + '</span>',
+          '<code>' + e(t.version || '—') + '</code>',
+          '<span class="' + stCls + '">' + e(stText) + '</span>',
+          '<div class="de-row-actions">' +
+            (t.connected && t.pull && t.mapped ? link('pull', rowKey, '预览并导入') : '') +
+            link('history', rowKey, '导入记录') +
+            link('clear', rowKey, '清空本来源', 'de-destructive') +
+          '</div>'
+        ];
+      }),
+      '当前范围暂无已授权写入的资产来源。可在「治理与配置 → 插件接入」中配置来源插件。'
+    );
+    const parseKey = k => { const i = k.indexOf('\n'); return [k.slice(0, i), k.slice(i + 1)]; };
+    rows(srcPart, {
+      pull: k => { const [source, envId] = parseKey(k); openSourceImport(importUI, { source, envId }); },
+      clear: k => { const [source, envId] = parseKey(k); openSourceImport(importUI, { source, envId, mode: 'clear' }); },
+      history: async k => {
+        const [source, envId] = parseKey(k);
+        const list = await api('import.history', { source, envId });
+        if (!panel.isConnected) return;
+        const statusMap = { preview: '待确认', committed: '已提交', failed: '失败', expired: '预览已过期', collecting: '正在采集', interrupted: '采集中断', cancelled: '已取消' };
+        const body = dialog('导入记录 · ' + label(envs, envId), table(
+          ['请求编号', '状态', '结果', '操作'],
+          list.map(r => [
+            '<code>' + e(r.requestId) + '</code>',
+            e(statusMap[r.status] || r.status),
+            e(r.message || (r.version != null ? '环境版本 ' + r.version : '—')),
+            link('inspect', r.requestId, '查看或恢复')
+          ]),
+          '此来源在该环境暂无逐环境导入记录。'
+        ), true);
+        rows(body, { inspect: resume => openSourceImport(importUI, { source, envId, resume }) });
+      }
+    });
+  }
+
+  // ==================== Node Access Dialog ====================
+  function accessHost(id) {
+    const ds = data();
+    const h = host(id);
+    if (!h) throw Error('主机已不存在');
+    const mode = ds.nodeModes?.[id] || ds.modes?.[id] || 'ask';
+    const grants = arr(ds.grants).filter(g => g.hostId === id);
+    const except = arr(ds.exceptions).filter(g => g.hostId === id);
+    const pending = arr(ds.pending).filter(r => r.hostId === id);
+    const online = g => arr(ds.connections).some(c => c.hostId === id && (c.chatId || c.chat) === (g.chatId || g.chat) && c.identityId === g.identityId && c.state !== 'closed' && c.online !== false);
+
+    const scopeList = (items, key) => items.map((g, i) => {
+      const hasScope = key !== 'restore' && g.taskScope?.kind === 'configured-commands';
+      const remembered = key !== 'restore' ? Number(g.approvedCommands || 0) : 0;
+      const scopeLabel = hasScope ? '按配置免审' + (g.taskScope.includeRoot ? '（含管理员）' : '') : '仅节点接入';
+      const meta = [scopeLabel, remembered ? '已记 ' + remembered + ' 条命令' : '', online(g) ? '在线' : '未连接'].filter(Boolean).join(' · ');
+      return '<li><div><strong>' + e(chatName(g)) + '</strong><small>' + e(g.user || g.identityId) + ' · ' + (key === 'restore' ? '已撤销' : e(meta)) + '</small></div>' +
+        '<div class="de-row-actions">' +
+          (hasScope ? link('revokeScope', i, '撤销配置免审') : '') +
+          (remembered ? link('revokeCommands', i, '撤销已记命令') : '') +
+          (key === 'restore' && mode === 'deny' ? '' : link(key, i, key === 'restore' ? '恢复节点接入' : '撤销节点接入', key === 'restore' ? '' : 'de-destructive')) +
+        '</div></li>';
+    }).join('');
+
+    const body = dialog('节点授权',
+      '<p class="de-node-top"><strong>' + e(h.name) + '</strong> · ' + e(label(ds.environments, h.envId)) + ' · <code>' + e(h.address) + '</code></p>' +
+      '<h3>对话访问方式</h3><div class="de-rule">' +
+        Object.entries(modes).map(([k, t]) => '<label class="de-mode"><input type="radio" name="mode" value="' + k + '"' + (mode === k ? ' checked' : '') + '><span><strong>' + t + '</strong><small>' + modesInfo[k] + '</small></span></label>').join('') +
+      '</div><div data-change hidden><p class="de-note" data-impact></p>' + action('save', '确认更改', 'de-primary') + '</div><hr class="de-sep">' +
+      '<h3>已授权会话 · ' + new Set(grants.map(g => g.chatId || g.chat)).size + '</h3>' +
+      (grants.length ? '<ul class="de-list">' + scopeList(grants, 'revoke') + '</ul>' : '<p class="de-note">暂无已授权会话。</p>') +
+      (pending.length ? '<h3>待处理申请</h3><ul class="de-list">' + pending.map(r => '<li><div><strong>' + e(chatName(r)) + '</strong><small>' + e(r.user || r.identityId) + '</small></div>' + link('decide', r.id, '处理') + '</li>').join('') + '</ul>' : '') +
+      (except.length ? '<h3>已撤销</h3><ul class="de-list">' + scopeList(except, 'restore') + '</ul>' : ''),
+      true
+    );
+
+    const chosen = () => body.querySelector('[name=mode]:checked').value;
+    body.querySelectorAll('[name=mode]').forEach(r => {
+      r.onchange = () => {
+        body.querySelector('[data-change]').hidden = chosen() === mode;
+        const copy = {
+          all: '确认后，符合条件的现有及未来对话可自动使用此节点的默认账号。',
+          deny: '确认后，该节点待处理申请失效，受管连接立即断开。',
+          ask: '恢复逐会话授权。仅通过「全部授权」获得访问资格的会话，下次访问需要重新申请。'
+        };
+        body.querySelector('[data-impact]').textContent = copy[chosen()];
+      };
+    });
+    on(body, 'save', async () => {
+      await api('access.mode', { hostId: id, mode: chosen() });
+      await refresh();
+      accessHost(id);
+      feedback('节点访问方式已更新');
+    });
+    const grantChange = (method, row) => {
+      if (!row) throw Error('该授权已发生变化，请重新打开节点授权');
+      const caption = { restore: '恢复节点接入', revoke: '撤销节点接入', revokeScope: '撤销配置免审', revokeCommands: '撤销已记命令' }[method];
+      const impact = {
+        restore: '该对话将重新获得此账号的接入权限。',
+        revoke: '撤销此账号的接入、免审与已记命令授权，并断开连接。',
+        revokeScope: '撤销该对话在此账号上的免审授权。节点接入许可继续有效。',
+        revokeCommands: '撤销该对话在此账号上记住的单命令复用审批，后续再次执行需重新确认。'
+      }[method];
+      confirm(caption, chatName(row) + ' · ' + (row.user || row.identityId) + '@' + h.name + '。' + impact, caption, async () => {
+        await api('access.' + method, targetBody(row));
+        await refresh();
+        accessHost(id);
+        feedback('授权已更新');
+      });
     };
-    on(body,'yes',()=>decide(true));on(body,'no',()=>decide(false));
-    if(canRemember)on(body,'remember',()=>decide(true,{rememberCommand:true}));
-    if(scopeButton)on(body,'scope',()=>decide(true,{scope:true}));
+    rows(body, {
+      revoke: n => grantChange('revoke', grants[Number(n)]),
+      revokeScope: n => grantChange('revokeScope', grants[Number(n)]),
+      revokeCommands: n => grantChange('revokeCommands', grants[Number(n)]),
+      restore: n => grantChange('restore', except[Number(n)]),
+      decide: key => requestForm(arr(ds.pending).find(r => r.id === key))
+    });
   }
-  function accessQueue(){
-    const list=arr(data().pending);
-    main.innerHTML=head('授权请求',action('refresh','刷新'))+table(['对话','节点与账号','申请操作','请求时间','操作'],list.map(r=>[
-      e(chatName(r)),e(r.user||r.identityId)+'@'+e(host(r.hostId)?.name||r.hostId),'<code>'+e(showRequestAction(r))+'</code>',e(dateText(r.createdAt)),link('decide',r.id,'处理申请')]),'当前没有待处理的授权请求。');
-    on(main,'refresh',refresh);rows(main,{decide:id=>requestForm(list.find(r=>r.id===id))});
+
+  // ==================== Approval Detail Renderer (shared by dialog & split-pane) ====================
+  function showRequestAction(row) {
+    const value = row.action;
+    if (typeof value === 'string') return value;
+    if (value?.command) return value.command;
+    if (row.command) return row.command;
+    return value?.kind === 'connect' ? '接入节点' : [value?.kind, value?.path].filter(Boolean).join(' ') || '接入节点';
   }
-  function publish(row){
-    bindForm('发布文件','<p>'+e(chatName(row))+' · '+e(row.user||row.identityId)+'@'+e(host(row.hostId)?.name||row.hostId)+'</p>'+
-      field('本地文件','<input type="file" name="local" required accept=".txt,.log,.json,.csv">','上传到此对话专用的交换目录。支持文本、日志、结构化清单和逗号分隔表，最大 8 MiB（8 兆二进制字节）；仅可新建文件。'),
-      '发布文件',async(v,form)=>{
-        const file=form.elements.local.files?.[0];
-        if(!file||file.size>8*1024*1024||!/[.](txt|log|json|csv)$/i.test(file.name))throw Error('请选择不超过 8 MiB 的 .txt、.log、.json 或 .csv 文件');
-        await api('exchange.publish',{...targetBody(row),name:file.name,data:await readB64(file)});await saved('文件已发布到对话交换目录');
-      });
+
+  function requestTitle(a) {
+    if (a.kind === 'terminal_reply') return '向当前程序发送这次应答？';
+    if (a.kind === 'command_plan') return '允许执行此命令组？';
+    if (a.kind === 'elevate' || a.kind === 'switch_root') return '允许在共享终端切换用户？';
+    if (a.kind === 'run') return '允许在共享终端执行？';
+    return '允许对话接入节点？';
   }
-  function sessions(){
-    const ds=data(),humans=arr(ds.terminals),connections=arr(ds.connections);
-    main.innerHTML=head('会话管理',action('refresh','刷新'))+navTabs([['ai','对话连接'],['human','人工终端']],sessionTab)+'<section data-session-list></section>';
-    main.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{sessionTab=b.dataset.tab;sessions();});
-    const panel=main.querySelector('[data-session-list]');on(main,'refresh',refresh);
-    if(sessionTab==='human'){
-      panel.innerHTML=table(['主机','登录账号','当前账号','状态','建立时间','操作'],humans.filter(t=>!t.managedConnectionId&&!t.shared).map(t=>[
-        e(host(t.hostId)?.name||t.hostName||t.hostId),e(t.user||t.identityId),e(t.effectiveUser||'待核验'),
-        e(t.online===false||t.closed||t.state==='closed'?'已结束':t.state==='connecting'?'连接中':'已连接'),e(dateText(t.startedAt||t.createdAt)),
-        (t.online===false||t.closed||t.state==='closed')?'—':'<div class="de-row-actions">'+link('attach',t.id,'打开')+link('end',t.id,'结束')+'</div>']), '暂无人工终端。');
-      rows(panel,{attach:id=>go('terminal',{initialSessionId:id}),end:id=>confirm('结束人工终端','将关闭此远程终端，正在该终端中运行的交互程序可能退出。','结束终端',async()=>{await api('terminal.close',{id});await saved('人工终端已结束');})});
-    }else{
-      const sessions=connections;
-      const stateName=c=>c.online===false||c.state==='closed'?'已断开':c.state==='connecting'?'连接中':c.awaitingInitialPrompt?'等待登录提示符':
-        ({editing:'人工输入中',busy:'执行中',private:'认证中',starting:'正在初始化'}[c.terminalState]||'已连接');
-      panel.innerHTML=table(['对话','目标','当前账号','状态','操作'],sessions.map((c,i)=>{
-        const id=c.connectionId||c.id,connected=c.state!=='closed'&&c.state!=='connecting'&&c.online!==false;
-        return [e(chatName(c)),e(c.user||c.identityId)+'@'+e(host(c.hostId)?.name||c.hostName||c.hostId),e(c.effectiveUser||'待核验'),e(stateName(c)),
-          '<div class="de-row-actions">'+(connected?link('attach',id,'打开共享终端'):'')+link('node',i,'节点授权')+(connected?link('publish',i,'发布文件')+link('end',i,'断开'):'')+'</div>'];
-      }), '暂无对话连接。');
-      rows(panel,{attach:id=>go('terminal',{sharedConnection:id}),node:n=>accessHost(sessions[Number(n)].hostId),publish:n=>publish(sessions[Number(n)]),end:n=>{const c=sessions[Number(n)];
-        confirm('断开对话连接',chatName(c)+' · '+(c.user||c.identityId)+'@'+(host(c.hostId)?.name||c.hostId)+'。该对话保留访问授权。','断开',async()=>{await api('connection.release',{...targetBody(c),id:c.id||c.connectionId});await saved('对话连接已断开');});}});
+
+  function mountRequestCard(container, req, { inDialog = false } = {}) {
+    const ds = data();
+    const h = host(req.hostId);
+    const a = req.action || {};
+    const switching = a.kind === 'elevate' || a.kind === 'switch_root';
+    const plan = a.kind === 'command_plan';
+    const inputKind = a.kind === 'terminal_reply';
+    const once = a.kind === 'run' || switching || inputKind;
+    const canRemember = a.kind === 'run' && (req.allowSessionRemember === true || a.allowSessionRemember === true);
+    const proposal = req.scopeOffer || a.scopeOffer;
+    const offer = proposal?.kind === 'configured-commands' ? proposal : null;
+    const needsRoot = switching || (a.expectedUser === 'root' && req.user !== 'root');
+    const rootOption = !!(offer?.rootRevision && offer.rootCommand);
+
+    const details = [
+      ['当前对话', chatName(req)],
+      ['所属环境', label(ds.environments, h?.envId)],
+      ['目标节点', (h?.name || req.hostId) + ' · ' + (h?.address || '')],
+      ['登录账号', req.user || req.identityId]
+    ];
+    if (a.approvalReason) details.push(['强制审批原因', a.approvalReason]);
+    if (a.riskReview) {
+      const levelText = { low: '低风险', high: '存在风险', unknown: '无法确定' }[a.riskReview.level] || '无法确定';
+      details.push(['AI 风险评估', levelText + ' · ' + a.riskReview.reason]);
     }
+    if (req.startupNotice) details.push(['管理员切换', req.startupNotice]);
+    if (a.kind === 'connect' && req.grantAccounts) details.push(['可接入账号', req.grantAccounts.join('、') || '账号已变更，请重新申请']);
+    if (plan) details.push(['执行账号', a.expectedUser]);
+    if (once) details.push(['当前账号', a.expectedUser || req.user || req.identityId], [switching ? '切换目标' : '执行账号', switching ? 'root' : a.expectedUser || req.user || req.identityId]);
+    if (inputKind) details.push(['当前提示', a.prompt], ['拟发送应答', a.replyLabel]);
+    if (offer) details.push(['免审规则文件', offer.configFile]);
+    if (offer?.allCommands) details.push(['免审范围', offer.openAll ? '含 ALL：全部命令与应答（未排除项）' : '含 ALL：仅可静态核对的命令']);
+    if (a.switchCommand) details.push(['前置切换命令', a.switchCommand]);
+    if (req.expiresAt) details.push(['请求有效至', dateText(req.expiresAt) + '（剩余 ' + countdownText(req.expiresAt) + '）']);
+
+    const scopeHint = offer?.openAll
+      ? '当前文件包含不限参数的 ALL，覆盖全部未排除命令与应答。'
+      : offer?.allCommands
+        ? '当前文件包含 ALL，仅覆盖可静态核对的命令。'
+        : '';
+
+    const guidance = offer
+      ? '按配置授权后，本对话中匹配文件规则的命令免逐条审批。' + scopeHint + '黑白名单和强制审批规则仍生效，可在「治理与配置 → 命令策略」核对文件位置。'
+      : canRemember
+        ? '选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。'
+        : a.approvalReason
+          ? '该命令命中强制人工审批规则，仅支持逐次放行，不可在本会话记住或复用历史结论。'
+          : a.kind === 'connect'
+            ? '本次授权允许该对话连接并请求执行命令。'
+            : '';
+
+    container.innerHTML =
+      (inDialog ? '' : '<div class="de-section-head"><h2>' + e(requestTitle(a)) + '</h2>' +
+        (req.expiresAt ? '<span class="de-state-warn de-tabular" data-countdown="' + e(req.expiresAt) + '">剩余 ' + e(countdownText(req.expiresAt)) + '</span>' : '') + '</div>') +
+      '<dl class="de-kv">' + details.map(([t, v]) => '<dt>' + e(t) + '</dt><dd>' + e(v) + '</dd>').join('') + '</dl>' +
+      (plan ? '<ol aria-label="待授权的命令">' + arr(a.commands).map(command => '<li><pre class="de-code-block de-exact-command">' + e(command) + '</pre></li>').join('') + '</ol><p class="de-note">批准后 5 分钟内，本对话可在此终端按顺序各执行一次。</p>' : '') +
+      (once ? '<pre class="de-code-block de-exact-command">' + e(showRequestAction(req)) + '</pre>' : '') +
+      (rootOption ? '<label class="de-mode"><input name="includeRoot" type="checkbox"><span>允许切换到管理员，并以该身份使用免审规则（' + e(offer.rootCommand) + '）</span></label>' : '') +
+      (guidance ? '<p class="de-note">' + e(guidance) + '</p>' : '') +
+      '<p class="de-error-text" role="alert" hidden></p>' +
+      '<div class="de-form-foot">' +
+        (inDialog ? action('later', '稍后处理') : '') +
+        action('no', '拒绝', 'de-danger') +
+        action('yes', inputKind ? '发送本次应答' : plan ? '允许此命令组' : switching ? '仅允许本次切换' : once ? '仅允许本次执行' : offer ? '仅允许接入节点' : '允许此对话接入', (offer || canRemember) ? '' : 'de-primary') +
+        (canRemember ? action('remember', '本会话允许此命令', offer ? '' : 'de-primary') : '') +
+        (offer ? action('scope', '按配置免审', 'de-primary') : '') +
+      '</div>';
+
+    if (inDialog) on(container, 'later', closeDialog);
+    const rootBox = container.querySelector('[name=includeRoot]');
+    const scopeButton = container.querySelector('[data-action=scope]');
+    const errBox = container.querySelector('[role=alert]');
+
+    const updateScope = () => {
+      if (!scopeButton) return;
+      scopeButton.disabled = needsRoot && !rootBox?.checked;
+      scopeButton.textContent = (a.kind === 'connect' ? '允许接入并按配置免审' : '按配置免审') + (rootBox?.checked ? '（含管理员）' : '');
+    };
+    if (rootBox) rootBox.onchange = updateScope;
+    updateScope();
+
+    const decide = async (allow, { scopeChoice = false, rememberCommand = false } = {}) => {
+      if (plan && allow && arr(a.commands).length < 2) throw Error('命令组不完整，请刷新页面。');
+      const includeRoot = !!rootBox?.checked;
+      const buttons = Array.from(container.querySelectorAll('button'));
+      buttons.forEach(b => { b.disabled = true; });
+      if (rootBox) rootBox.disabled = true;
+      errBox.hidden = true;
+      try {
+        const decision = await api('access.decide', {
+          id: req.id,
+          allow,
+          ...(plan && allow ? { reviewedPlan: true } : {}),
+          ...(scopeChoice ? { scope: offer.kind, includeRoot } : {}),
+          ...(rememberCommand ? { rememberCommand: true } : {})
+        });
+        if (decision.status !== (allow ? 'approved' : 'rejected')) throw Error('这项请求已处理或失效，请刷新查看。');
+        const msg = scopeChoice
+          ? '已授权本对话按配置免审'
+          : rememberCommand
+            ? '已允许并记住本会话复用此命令'
+            : allow
+              ? (plan ? '已允许此命令组' : once ? '已允许本次操作' : '已允许对话接入')
+              : '已拒绝此次请求';
+        if (inDialog) await saved(msg);
+        else { await refresh(); feedback(msg); }
+      } catch (ex) {
+        buttons.forEach(b => { b.disabled = false; });
+        if (rootBox) rootBox.disabled = false;
+        updateScope();
+        errBox.hidden = false;
+        errBox.textContent = ex?.message || String(ex);
+      }
+    };
+
+    on(container, 'yes', () => decide(true));
+    on(container, 'no', () => decide(false));
+    if (canRemember) on(container, 'remember', () => decide(true, { rememberCommand: true }));
+    if (scopeButton) on(container, 'scope', () => decide(true, { scopeChoice: true }));
   }
+
+  function requestForm(req) {
+    if (!req) { feedback('这项请求已处理或失效'); return; }
+    const body = dialog(requestTitle(req.action || {}), '', true);
+    mountRequestCard(body, req, { inDialog: true });
+  }
+
+  function publish(row) {
+    bindForm(
+      '发布文件',
+      '<p>' + e(chatName(row)) + ' · ' + e(row.user || row.identityId) + '@' + e(host(row.hostId)?.name || row.hostId) + '</p>' +
+        field('本地文件', '<input type="file" name="local" required accept=".txt,.log,.json,.csv">', '上传到此对话专用的交换目录。支持文本、日志、JSON 和 CSV，最大 8 MiB；仅可新建文件。'),
+      '发布文件',
+      async (_v, form) => {
+        const file = form.elements.local.files?.[0];
+        if (!file || file.size > 8 * 1024 * 1024 || !/[.](txt|log|json|csv)$/i.test(file.name)) {
+          throw Error('请选择不超过 8 MiB 的 .txt、.log、.json 或 .csv 文件');
+        }
+        await api('exchange.publish', { ...targetBody(row), name: file.name, data: await readB64(file) });
+        await saved('文件已发布到对话交换目录');
+      }
+    );
+  }
+
+  // ==================== Page 2: 授权中心 (approvals) ====================
+  function approvals() {
+    clearCountdown();
+    const ds = data();
+    const activeScope = scope();
+    const inScope = hostId => !activeScope || host(hostId)?.envId === activeScope;
+    const pendingList = arr(ds.pending).filter(r => inScope(r.hostId));
+    const grantsList = arr(ds.grants).filter(g => inScope(g.hostId));
+    const exceptionsList = arr(ds.exceptions).filter(g => inScope(g.hostId));
+    const connectionsList = arr(ds.connections).filter(c => inScope(c.hostId));
+    const humansList = arr(ds.terminals).filter(t => !t.managedConnectionId && !t.shared && inScope(t.hostId));
+    const liveConnCount = connectionsList.filter(c => c.state !== 'closed' && c.online !== false).length +
+      humansList.filter(t => t.state !== 'closed' && t.online !== false && !t.closed).length;
+
+    main.innerHTML = '<div class="de-container">' +
+      head('授权中心', '统一审批对话接入与命令执行请求，查看生效许可与活跃会话连接。', action('refresh', '刷新')) +
+      '<section class="de-metrics de-metrics-3" aria-label="授权概览">' +
+        '<div class="de-metric"><div class="de-metric-label">待处理申请</div><div class="de-metric-value' + (pendingList.length ? ' de-warn' : '') + '">' + pendingList.length + '</div><div class="de-metric-sub">等待人工核对放行</div></div>' +
+        '<div class="de-metric"><div class="de-metric-label">生效许可</div><div class="de-metric-value de-ok">' + grantsList.length + '</div><div class="de-metric-sub">已撤销例外 ' + exceptionsList.length + ' 项</div></div>' +
+        '<div class="de-metric"><div class="de-metric-label">活跃会话连接</div><div class="de-metric-value">' + liveConnCount + '</div><div class="de-metric-sub">对话连接与人工终端</div></div>' +
+      '</section>' +
+      navTabs([
+        ['pending', '待处理 (' + pendingList.length + ')'],
+        ['grants', '生效许可 (' + grantsList.length + ')'],
+        ['connections', '会话连接 (' + liveConnCount + ')']
+      ], approvalTab) +
+      '<div data-approval-panel></div></div>';
+
+    on(main, 'refresh', refresh);
+    main.querySelectorAll('[data-tab]').forEach(b => {
+      b.onclick = () => { approvalTab = b.dataset.tab; approvals(); };
+    });
+    const panel = main.querySelector('[data-approval-panel]');
+
+    if (approvalTab === 'pending') {
+      if (!pendingList.length) {
+        panel.innerHTML = '<div class="de-box de-empty"><strong>当前没有待处理的授权申请</strong><p>当对话请求接入节点、执行高风险命令或发送交互应答时，将实时出现在这里。</p></div>';
+        return;
+      }
+      if (!pendingList.some(r => r.id === selectedPendingId)) selectedPendingId = pendingList[0].id;
+      const selected = pendingList.find(r => r.id === selectedPendingId) || pendingList[0];
+
+      panel.innerHTML =
+        '<div class="de-approval-grid">' +
+          '<div class="de-approval-list" role="listbox" aria-label="待审批队列">' +
+            pendingList.map(r => {
+              const h = host(r.hostId);
+              const isSel = r.id === selected.id;
+              return '<button type="button" class="de-approval-item' + (isSel ? ' de-selected' : '') + '" data-pick="' + e(r.id) + '" role="option" aria-selected="' + isSel + '">' +
+                '<div class="de-approval-item-top"><span>' + e(chatName(r)) + '</span>' +
+                  (r.expiresAt ? '<span class="de-state-warn de-tabular" data-countdown="' + e(r.expiresAt) + '">' + e(countdownText(r.expiresAt)) + '</span>' : '<span>' + e(dateText(r.createdAt)) + '</span>') +
+                '</div>' +
+                '<div class="de-approval-item-cmd">' + e(showRequestAction(r)) + '</div>' +
+                '<div class="de-approval-item-meta">' + e(r.user || r.identityId) + '@' + e(h?.name || r.hostId) +
+                  (r.action?.approvalReason ? ' · 强制审批' : r.allowSessionRemember ? ' · 可本会话复用' : '') +
+                '</div>' +
+              '</button>';
+            }).join('') +
+          '</div>' +
+          '<section class="de-approval-detail" data-detail></section>' +
+        '</div>';
+
+      panel.querySelectorAll('[data-pick]').forEach(b => {
+        b.onclick = () => { selectedPendingId = b.dataset.pick; approvals(); };
+      });
+      mountRequestCard(panel.querySelector('[data-detail]'), selected, { inDialog: false });
+
+      countdownTimer = setInterval(() => {
+        if (!panel.isConnected) { clearCountdown(); return; }
+        panel.querySelectorAll('[data-countdown]').forEach(node => {
+          const ts = node.dataset.countdown;
+          node.textContent = (node.closest('.de-approval-detail') ? '剩余 ' : '') + countdownText(ts);
+        });
+      }, 1000);
+      getViewSignal?.()?.addEventListener('abort', clearCountdown, { once: true });
+      return;
+    }
+
+    if (approvalTab === 'grants') {
+      const online = g => arr(ds.connections).some(c => c.hostId === g.hostId && (c.chatId || c.chat) === (g.chatId || g.chat) && c.identityId === g.identityId && c.state !== 'closed' && c.online !== false);
+      panel.innerHTML =
+        '<div class="de-filter"><input data-grant-search type="search" placeholder="搜索对话、主机或登录账号" aria-label="搜索生效许可" value="' + e(grantQuery) + '"></div>' +
+        '<div data-grants-table></div>' +
+        (exceptionsList.length ? '<h3 style="margin-top:18px">已撤销访问例外</h3><div data-except-table></div>' : '');
+
+      const fillGrants = () => {
+        const q = grantQuery.trim().toLowerCase();
+        const filtered = grantsList.filter(g => !q || (chatName(g) + ' ' + (host(g.hostId)?.name || g.hostId) + ' ' + (g.user || g.identityId)).toLowerCase().includes(q));
+        const gt = panel.querySelector('[data-grants-table]');
+        gt.innerHTML = table(
+          ['对话', '节点与账号', '权限范围', '已记单命令', '状态', '操作'],
+          filtered.map((g, i) => {
+            const hasScope = g.taskScope?.kind === 'configured-commands';
+            const remembered = Number(g.approvedCommands || 0);
+            const scopeText = hasScope ? '按配置免审' + (g.taskScope.includeRoot ? '（含管理员）' : '') : '仅节点接入';
+            return [
+              '<strong>' + e(chatName(g)) + '</strong>',
+              e(g.user || g.identityId) + '@' + e(host(g.hostId)?.name || g.hostId),
+              e(scopeText),
+              remembered ? '<span class="de-tabular">' + remembered + ' 条</span>' : '<span class="de-dim">0</span>',
+              online(g) ? '<span class="de-state-ok">在线</span>' : '<span class="de-state-muted">离线</span>',
+              '<div class="de-row-actions">' +
+                (hasScope ? link('revokeScope', i, '撤销免审') : '') +
+                (remembered ? link('revokeCommands', i, '撤销已记命令') : '') +
+                link('node', g.hostId, '节点授权') +
+                link('revoke', i, '撤销接入', 'de-destructive') +
+              '</div>'
+            ];
+          }),
+          grantsList.length ? '没有匹配的生效许可。' : '当前范围暂无生效的对话授权。'
+        );
+        rows(gt, {
+          node: id => accessHost(id),
+          revoke: n => {
+            const g = filtered[Number(n)];
+            if (!g) return;
+            confirm('撤销节点接入', '撤销 ' + chatName(g) + ' 对 ' + (host(g.hostId)?.name || g.hostId) + ' 的全部接入与免审授权并断开连接？', '撤销接入', async () => {
+              await api('access.revoke', targetBody(g));
+              await saved('已撤销节点接入');
+            });
+          },
+          revokeScope: n => {
+            const g = filtered[Number(n)];
+            if (!g) return;
+            confirm('撤销配置免审', '撤销 ' + chatName(g) + ' 的按配置免审授权？节点接入许可仍保留。', '撤销免审', async () => {
+              await api('access.revokeScope', targetBody(g));
+              await saved('已撤销配置免审');
+            });
+          },
+          revokeCommands: n => {
+            const g = filtered[Number(n)];
+            if (!g) return;
+            confirm('撤销已记命令', '清除 ' + chatName(g) + ' 在该账号上记住的单命令复用审批？', '撤销已记命令', async () => {
+              await api('access.revokeCommands', targetBody(g));
+              await saved('已撤销已记命令');
+            });
+          }
+        });
+
+        const et = panel.querySelector('[data-except-table]');
+        if (et) {
+          et.innerHTML = table(
+            ['对话', '节点与账号', '操作'],
+            exceptionsList.map((g, i) => [
+              e(chatName(g)),
+              e(g.user || g.identityId) + '@' + e(host(g.hostId)?.name || g.hostId),
+              link('restore', i, '恢复节点接入')
+            ]),
+            ''
+          );
+          rows(et, {
+            restore: n => {
+              const g = exceptionsList[Number(n)];
+              if (!g) return;
+              confirm('恢复节点接入', '恢复 ' + chatName(g) + ' 对 ' + (host(g.hostId)?.name || g.hostId) + ' 的接入权限？', '恢复接入', async () => {
+                await api('access.restore', targetBody(g));
+                await saved('已恢复节点接入');
+              });
+            }
+          });
+        }
+      };
+      fillGrants();
+      panel.querySelector('[data-grant-search]').oninput = ev => { grantQuery = ev.target.value; fillGrants(); };
+      return;
+    }
+
+    // approvalTab === 'connections'
+    const stateName = c => c.online === false || c.state === 'closed'
+      ? '已断开'
+      : c.state === 'connecting'
+        ? '连接中'
+        : c.awaitingInitialPrompt
+          ? '等待登录提示符'
+          : ({ editing: '人工输入中', busy: '执行中', private: '认证中', starting: '正在初始化' }[c.terminalState] || '已连接');
+
+    panel.innerHTML =
+      '<div class="de-section-head" style="margin-bottom:10px"><h2>对话共享连接</h2></div>' +
+      '<div data-ai-conns></div>' +
+      '<div class="de-section-head" style="margin:20px 0 10px"><h2>人工终端</h2>' + action('open-term', '打开远程终端', 'de-sm') + '</div>' +
+      '<div data-human-terms></div>';
+
+    on(panel, 'open-term', () => go('terminal'));
+
+    const aiBox = panel.querySelector('[data-ai-conns]');
+    aiBox.innerHTML = table(
+      ['对话', '目标节点', '当前执行账号', '状态', '操作'],
+      connectionsList.map((c, i) => {
+        const id = c.connectionId || c.id;
+        const connected = c.state !== 'closed' && c.state !== 'connecting' && c.online !== false;
+        return [
+          '<strong>' + e(chatName(c)) + '</strong>',
+          e(c.user || c.identityId) + '@' + e(host(c.hostId)?.name || c.hostName || c.hostId),
+          '<code>' + e(c.effectiveUser || '待核验') + '</code>',
+          '<span class="' + (connected ? 'de-state-ok' : 'de-state-muted') + '">' + e(stateName(c)) + '</span>',
+          '<div class="de-row-actions">' +
+            (connected ? link('attach', id, '打开共享终端') : '') +
+            link('node', i, '节点授权') +
+            (connected ? link('publish', i, '发布文件') + link('end', i, '断开', 'de-destructive') : '') +
+          '</div>'
+        ];
+      }),
+      '当前范围暂无对话共享连接。'
+    );
+    rows(aiBox, {
+      attach: id => go('terminal', { sharedConnection: id }),
+      node: n => accessHost(connectionsList[Number(n)].hostId),
+      publish: n => publish(connectionsList[Number(n)]),
+      end: n => {
+        const c = connectionsList[Number(n)];
+        confirm('断开对话连接', chatName(c) + ' · ' + (c.user || c.identityId) + '@' + (host(c.hostId)?.name || c.hostId) + '。该对话仍保留访问授权。', '断开', async () => {
+          await api('connection.release', { ...targetBody(c), id: c.id || c.connectionId });
+          await saved('对话连接已断开');
+        });
+      }
+    });
+
+    const humanBox = panel.querySelector('[data-human-terms]');
+    humanBox.innerHTML = table(
+      ['主机', '登录账号', '当前账号', '状态', '建立时间', '操作'],
+      humansList.map(t => {
+        const ended = t.online === false || t.closed || t.state === 'closed';
+        return [
+          '<strong>' + e(host(t.hostId)?.name || t.hostName || t.hostId) + '</strong>',
+          e(t.user || t.identityId),
+          '<code>' + e(t.effectiveUser || '待核验') + '</code>',
+          '<span class="' + (ended ? 'de-state-muted' : 'de-state-ok') + '">' + e(ended ? '已结束' : t.state === 'connecting' ? '连接中' : '已连接') + '</span>',
+          '<span class="de-tabular">' + e(dateText(t.startedAt || t.createdAt)) + '</span>',
+          ended ? '—' : '<div class="de-row-actions">' + link('attach', t.id, '打开') + link('end', t.id, '结束', 'de-destructive') + '</div>'
+        ];
+      }),
+      '当前范围暂无人工终端。'
+    );
+    rows(humanBox, {
+      attach: id => go('terminal', { initialSessionId: id }),
+      end: id => confirm('结束人工终端', '将关闭此远程终端，正在该终端中运行的交互程序可能退出。', '结束终端', async () => {
+        await api('terminal.close', { id });
+        await saved('人工终端已结束');
+      })
+    });
+  }
+
+  // ==================== Page 3: 操作审计 (audit) ====================
+  function audit() {
+    clearCountdown();
+    const ds = data();
+    const activeScope = scope();
+    const list = arr(ds.audit);
+    const labels = {
+      'approval.requested': '发起授权申请', 'approval.approved': '批准申请', 'approval.denied': '拒绝申请',
+      'approval.rejected': '拒绝申请', 'approval.expired': '申请过期', 'approval.cancelled': '申请已取消',
+      'approval.consumed': '处理获准请求', 'grant.revoked': '撤销会话授权', 'grant.restored': '恢复会话授权',
+      'scope.granted': '授予配置免审权限', 'scope.revoked': '撤销配置免审权限',
+      'command-approval.granted': '授予单命令会话复用', 'command-approval.revoked': '撤销单命令会话复用',
+      'node.policy': '变更节点策略', 'node.changed': '节点配置变化', 'node.removed': '节点移除', 'session.closed': '会话结束'
+    };
+    const actors = { system: '系统', user: '操作者', tool: '对话工具' };
+
+    main.innerHTML = '<div class="de-container">' +
+      head('操作审计', '记录环境变更、主机指纹核验、会话审批、免审授权与文件传输轨迹。', action('refresh', '刷新')) +
+      '<div class="de-filter">' +
+        '<input data-audit-search type="search" placeholder="搜索命令、主机、对话或操作类型" aria-label="搜索审计记录" value="' + e(auditQuery) + '">' +
+        select('actorFilter', [['all', '全部操作者'], ['操作者', '操作者'], ['tool', '对话工具'], ['system', '系统']], auditActor, 'aria-label="按操作者筛选"') +
+      '</div>' +
+      '<div data-audit-table></div></div>';
+
+    on(main, 'refresh', refresh);
+
+    const fill = () => {
+      const q = auditQuery.trim().toLowerCase();
+      const filtered = list.filter(r => {
+        const d = r.details || {};
+        if (activeScope && d.hostId && host(d.hostId)?.envId !== activeScope) return false;
+        if (activeScope && d.envId && d.envId !== activeScope) return false;
+        if (auditActor !== 'all') {
+          const normalized = r.actor === 'user' ? '操作者' : r.actor;
+          if (normalized !== auditActor) return false;
+        }
+        const event = r.event || r.action;
+        const info = [
+          d.chatId && chatName(d),
+          d.hostId && (host(d.hostId)?.name || d.hostId),
+          d.user || d.identityId,
+          d.effectiveUser && ('执行账号 ' + d.effectiveUser),
+          d.mode && (modes[d.mode] || d.mode),
+          d.command, d.path, d.scope,
+          d.kind === 'configured-commands' ? '按配置免审' : d.kind === 'host-read' ? '旧版主机排查' : d.kind === 'network-read' ? '旧版网络排查' : '',
+          d.reusedApproval && '复用本会话人工审批',
+          d.wholeCommand && (d.uncheckedCommand ? '免审 ALL 整行（未静态核对）' : '免审 ALL 整行'),
+          d.includeRoot && '含管理员',
+          d.source && (d.name || label(ds.providers, d.source)),
+          d.status || d.result,
+          d.previousFingerprint && ('原指纹 ' + d.previousFingerprint),
+          d.fingerprint && ('指纹 ' + d.fingerprint),
+          event === '修改首次指纹信任策略' && (d.enabled ? '启用' : '关闭'),
+          d.level && ({ low: '低风险', high: '存在风险', unknown: '无法确定' }[d.level] || d.level),
+          d.reason
+        ].filter(Boolean).join(' · ');
+        if (!q) return true;
+        return ((labels[event] || event) + ' ' + info + ' ' + (actors[r.actor] || r.actor || '')).toLowerCase().includes(q);
+      });
+
+      main.querySelector('[data-audit-table]').innerHTML = table(
+        ['时间', '操作者', '操作类型', '详情'],
+        filtered.map(r => {
+          const d = r.details || {};
+          const event = r.event || r.action;
+          const info = [
+            d.chatId && chatName(d),
+            d.hostId && (host(d.hostId)?.name || d.hostId),
+            d.user || d.identityId,
+            d.effectiveUser && ('执行账号 ' + d.effectiveUser),
+            d.mode && (modes[d.mode] || d.mode),
+            d.command, d.path, d.scope,
+            d.kind === 'configured-commands' ? '按配置免审' : d.kind === 'host-read' ? '旧版主机排查' : d.kind === 'network-read' ? '旧版网络排查' : '',
+            d.reusedApproval && '复用本会话人工审批',
+            d.wholeCommand && (d.uncheckedCommand ? '免审 ALL 整行（未静态核对）' : '免审 ALL 整行'),
+            d.includeRoot && '含管理员',
+            d.source && (d.name || label(ds.providers, d.source)),
+            d.status || d.result,
+            d.previousFingerprint && ('原指纹 ' + d.previousFingerprint),
+            d.fingerprint && ('指纹 ' + d.fingerprint),
+            event === '修改首次指纹信任策略' && (d.enabled ? '启用' : '关闭'),
+            d.level && ({ low: '低风险', high: '存在风险', unknown: '无法确定' }[d.level] || d.level),
+            d.reason
+          ].filter(Boolean);
+          return [
+            '<span class="de-tabular">' + e(dateText(r.at || r.time)) + '</span>',
+            e(actors[r.actor] || r.actor || '—'),
+            '<strong>' + e(labels[event] || event) + '</strong>',
+            e(info.join(' · ') || d.id || '—')
+          ];
+        }),
+        list.length ? '没有匹配的审计记录。' : '暂无审计记录。'
+      );
+    };
+    fill();
+    main.querySelector('[data-audit-search]').oninput = ev => { auditQuery = ev.target.value; fill(); };
+    main.querySelector('[name=actorFilter]').onchange = ev => { auditActor = ev.target.value; fill(); };
+  }
+
+  // ==================== Page 4: 治理与配置 (manage) ====================
+  function shortcutsForm(item) {
+    bindForm(
+      item ? '编辑快捷命令' : '新增快捷命令',
+      field('名称', input('name', item?.name, 'required')) +
+        field('作用范围', select('scope', scopeOptions(), item?.scope || 'global')) +
+        field('命令', input('command', item?.command, 'required spellcheck="false" class="de-mono"'), '快捷命令仍须满足目标主机的命令策略。'),
+      '保存',
+      async v => {
+        await api('shortcut.put', { shortcut: { ...(item ? { id: item.id } : {}), name: v.name.trim(), command: v.command.trim(), scope: v.scope } });
+        await saved('快捷命令已保存');
+      }
+    );
+  }
+
   function providerForm(source) {
-    const ds=data(),envs=arr(ds.environments);
-    if(!envs.length){const b=dialog('配置接入插件','<p>先创建允许该插件写入的环境。</p>'+action('go','创建环境'));on(b,'go',()=>{closeDialog();go('assets');});return;}
-    const maps=Object.entries(source?.credentialMap||{});
-    const discovered=arr(ds.inventory?.discovered).filter(p=>!arr(ds.providers).some(v=>v.id===p.id));
-    const body=bindForm('配置接入插件',(source?'':field('显示名称',input('name','','maxlength="120" placeholder="默认使用来源标识"')))+field('来源插件标识',input('id',source?.id,'required spellcheck="false" autocomplete="off"'+(source?' readonly':'')),discovered.length?'从下方已连接的来源中选择，或填写稳定标识。':'来源插件接入时使用的稳定标识。')+(source||!discovered.length?'':field('已连接的来源',select('discovered',[['','请选择'],...options(discovered)],'')))+
-      '<div class="de-fields-title">允许写入的环境</div><div class="de-actions">'+envs.map(h=>'<label><input type="checkbox" name="env" value="'+e(h.id)+'"'+(source?.environmentIds?.includes(h.id)?' checked':'')+'> '+e(h.name)+'</label>').join('')+'</div>'+
-      '<div class="de-section-head"><h3>凭据引用映射</h3>'+action('row','添加映射')+'</div><div data-mapping></div>'+
-      '<p class="de-note">接入插件提交外部引用，由管理员关联对应凭据。主机指纹、会话授权和命令策略由管理员维护。</p>','保存设置',async(v,form)=>{
-        const environmentIds=new FormData(form).getAll('env').map(String);
-        if(!environmentIds.length)throw Error('请选择至少一个环境');
-        const entries=Array.from(form.querySelectorAll('[data-alias-row]')).map(el=>[el.querySelector('input').value.trim(),el.querySelector('select').value]);
-        if(entries.some(([a,b])=>!a||!b)||new Set(entries.map(x=>x[0])).size!==entries.length)throw Error('每个映射需要唯一别名并选择有效凭据');
-        await api('provider.configure',{provider:{id:v.id.trim(),...(!source && v.name.trim()?{name:v.name.trim()}:{}),environmentIds,credentialMap:Object.fromEntries(entries)},expectedVersion:source?.configVersion??null});await saved('插件接入范围已保存');
-      });
-    const list=body.querySelector('[data-mapping]');function add(a='',v=''){
-      const row=document.createElement('div');row.className='de-list-row';row.dataset.aliasRow='';row.innerHTML='<div class="de-grid">'+field('外部引用',input('alias',a,'required'))+field('本地凭据',select('ref',[['','请选择'],...options(ds.credentials)],v,'required'))+'</div><button type="button" class="de-link">移除</button>';list.append(row);row.querySelector('button').onclick=()=>row.remove();
+    const ds = data();
+    const envs = arr(ds.environments);
+    if (!envs.length) {
+      const b = dialog('配置接入插件', '<p>先创建允许该插件写入的环境。</p><div class="de-form-foot">' + action('go', '创建环境', 'de-primary') + '</div>');
+      on(b, 'go', () => { closeDialog(); go('assets'); });
+      return;
     }
-    const picker=body.querySelector('[name=discovered]');
-    if(picker)picker.onchange=()=>{const p=matches(discovered,picker.value);if(p){body.querySelector('[name=id]').value=p.id;body.querySelector('[name=name]').value=p.name||p.id;}};
-    maps.forEach(([a,v])=>add(a,v));on(body,'row',()=>add());
+    const maps = Object.entries(source?.credentialMap || {});
+    const discovered = arr(ds.inventory?.discovered).filter(p => !arr(ds.providers).some(v => v.id === p.id));
+    const body = bindForm(
+      '配置接入插件',
+      (source ? '' : field('显示名称', input('name', '', 'maxlength="120" placeholder="默认使用来源标识"'))) +
+        field('来源插件标识', input('id', source?.id, 'required spellcheck="false" autocomplete="off"' + (source ? ' readonly' : '')),
+          discovered.length ? '从下方已连接的来源中选择，或填写稳定标识。' : '来源插件接入时使用的稳定标识。') +
+        (source || !discovered.length ? '' : field('已连接的来源', select('discovered', [['', '请选择'], ...options(discovered)], ''))) +
+        '<div class="de-fields-title">允许写入的环境</div><div class="de-actions">' +
+        envs.map(h => '<label class="de-check-row"><input type="checkbox" name="env" value="' + e(h.id) + '"' + (source?.environmentIds?.includes(h.id) ? ' checked' : '') + '> ' + e(h.name) + '</label>').join('') +
+        '</div>' +
+        '<div class="de-section-head"><h3>凭据引用映射</h3>' + action('row', '添加映射', 'de-sm') + '</div><div data-mapping></div>' +
+        '<p class="de-note">接入插件提交外部引用，由管理员关联对应凭据。主机指纹、会话授权和命令策略由管理员维护。</p>',
+      '保存设置',
+      async (v, form) => {
+        const environmentIds = new FormData(form).getAll('env').map(String);
+        if (!environmentIds.length) throw Error('请选择至少一个环境');
+        const entries = Array.from(form.querySelectorAll('[data-alias-row]')).map(el => [el.querySelector('input').value.trim(), el.querySelector('select').value]);
+        if (entries.some(([a, b]) => !a || !b) || new Set(entries.map(x => x[0])).size !== entries.length) throw Error('每个映射需要唯一别名并选择有效凭据');
+        await api('provider.configure', {
+          provider: { id: v.id.trim(), ...(!source && v.name.trim() ? { name: v.name.trim() } : {}), environmentIds, credentialMap: Object.fromEntries(entries) },
+          expectedVersion: source?.configVersion ?? null
+        });
+        await saved('插件接入范围已保存');
+      },
+      true
+    );
+    const list = body.querySelector('[data-mapping]');
+    function add(a = '', v = '') {
+      const row = document.createElement('div');
+      row.className = 'de-list-row';
+      row.dataset.aliasRow = '';
+      row.innerHTML = '<div class="de-grid" style="flex:1">' + field('外部引用', input('alias', a, 'required')) + field('本地凭据', select('ref', [['', '请选择'], ...options(ds.credentials)], v, 'required')) + '</div><button type="button" class="de-link de-destructive">移除</button>';
+      list.append(row);
+      row.querySelector('button').onclick = () => row.remove();
+    }
+    const picker = body.querySelector('[name=discovered]');
+    if (picker) {
+      picker.onchange = () => {
+        const p = matches(discovered, picker.value);
+        if (p) { body.querySelector('[name=id]').value = p.id; body.querySelector('[name=name]').value = p.name || p.id; }
+      };
+    }
+    maps.forEach(([a, v]) => add(a, v));
+    on(body, 'row', () => add());
   }
-  function providers(){
-    const ds=data(),list=arr(ds.providers);
-    main.innerHTML=head('插件接入',action('new','配置来源','de-primary'))+
-      table(['来源插件','允许的环境','凭据映射','旧协议最近修订','操作'],list.map(s=>[
-        e(s.name||s.id)+(s.name&&s.name!==s.id?'<small>'+e(s.id)+'</small>':''),
-        e(arr(s.environmentIds).map(k=>label(ds.environments,k)).join('、')),e(Object.keys(s.credentialMap||{}).length),e(s.revision??'—'),
-        '<div class="de-row-actions">'+link('config',s.id,'配置')+link('rename',s.id,'改名')+link('remove',s.id,'删除')+'</div>'
-      ]),'暂无已配置的资产来源。');
-    on(main,'new',()=>providerForm());
-    rows(main,{config:id=>providerForm(matches(list,id)),rename:id=>{
-      const source=matches(list,id);
-      bindForm('修改来源名称',field('显示名称',input('name',source.name||id,'required maxlength="120"'),'来源标识 '+id+' 用于绑定上游插件。'),'保存',async v=>{
-        await api('provider.rename',{id,name:v.name,expectedVersion:source.configVersion});await saved('来源名称已更新');
-      });
-    },remove:id=>{
-      const source=matches(list,id);
-      confirm('删除来源插件接入','删除「'+(source.name||id)+'」后将停止接收其资产同步。已导入的主机将转为手动维护，保留环境、登录设置和会话授权。','删除接入',async()=>{
-        await api('provider.delete',{id,expectedVersion:source.configVersion});await saved('来源接入已删除');
-      });
-    }});
+
+  function renderPolicySandboxResult(result) {
+    const allowed = result.allowed;
+    const forced = !!result.approval?.required;
+    const settings = result.settings || {};
+    const ex = result.exemption || {};
+
+    const step1 = allowed
+      ? { status: '通过', cls: 'de-state-ok', detail: '未命中黑名单，且满足各层已启用白名单。' }
+      : { status: '拦截', cls: 'de-state-err', detail: result.reason || '命中禁止规则或不在白名单内。' };
+
+    const step2 = !allowed
+      ? { status: '已终止', cls: 'de-state-muted', detail: '前序步骤已拦截，不进入审批判定。' }
+      : (forced || settings.forceAllApproval)
+        ? { status: '强制人工审批', cls: 'de-state-warn', detail: result.approval?.reason || '全局已开启全量命令人工审批，禁止免审及会话复用。' }
+        : { status: '通过', cls: 'de-state-ok', detail: '未命中强制人工审批规则。' };
+
+    const step3 = !allowed || forced || settings.forceAllApproval
+      ? { status: '不可复用', cls: 'de-state-muted', detail: !allowed ? '命令被拦截。' : '强制审批模式下不支持记住或复用历史结论。' }
+      : ex.canRemember
+        ? { status: '支持方案 A 复用', cls: 'de-state-ok', detail: '命中 ALL 排除项时，首次人工批准勾选「本会话允许此命令」，同会话同账号后续执行相同命令可直接复用。' }
+        : { status: '按免审基线判定', cls: 'de-state-muted', detail: '普通规则由下一步免审基线决定。' };
+
+    const step4 = !allowed || forced || settings.forceAllApproval
+      ? { status: '跳过', cls: 'de-state-muted', detail: '由前序强制策略决定。' }
+      : ex.matched
+        ? { status: '命中免审', cls: 'de-state-ok', detail: ex.all ? (ex.openAll ? '命中免审黑名单模式（ALL），不在 ! 排除列表中。' : '命中 ALL（可静态核对命令）。') : '匹配免审批规则文件中的豁免条目。' }
+        : ex.excluded
+          ? { status: 'ALL 排除项（需首次审批）', cls: 'de-state-warn', detail: '当前处于 ALL 黑名单模式，但此命令被 ! 规则排除，需首次人工审批（支持本会话复用）。' }
+          : { status: '未命中免审', cls: 'de-state-warn', detail: ex.status === 'active' ? '未在免审批规则文件中匹配，需人工确认。' : '免审批规则文件未生效或为空，需人工确认。' };
+
+    let finalStatus = '需要人工审批';
+    let finalCls = 'de-state-warn';
+    let finalDetail = '将向所有者推送审批请求，等待人工确认。';
+    if (!allowed) {
+      finalStatus = '拒绝执行';
+      finalCls = 'de-state-err';
+      finalDetail = result.reason || '策略已拦截该命令。';
+    } else if (forced || settings.forceAllApproval) {
+      finalStatus = '强制人工审批';
+      finalCls = 'de-state-warn';
+      finalDetail = (settings.aiReviewEnabled ? '启用独立 AI 评估提供风险参考，但最终必须人工逐次批准。' : '每次执行均须人工批准。');
+    } else if (ex.matched) {
+      finalStatus = settings.aiReviewEnabled ? 'AI 风险评估后免审放行' : '免审直接放行';
+      finalCls = 'de-state-ok';
+      finalDetail = settings.aiReviewEnabled
+        ? '在已获配置免审的对话中，由独立 AI 评估低风险后直接放行；存在风险或不确定时转人工确认。'
+        : '在已获配置免审的对话中可直接执行，无需逐条审批。';
+    } else if (ex.canRemember) {
+      finalStatus = '首次人工审批（可本会话复用）';
+      finalCls = 'de-state-warn';
+      finalDetail = (settings.aiReviewEnabled ? '附带独立 AI 风险评估结论；' : '') + '首次批准并选择「本会话允许此命令」后，同会话再次执行直接放行。';
+    }
+
+    const steps = [
+      ['1. 禁止规则与白名单', step1],
+      ['2. 强制人工审批规则', step2],
+      ['3. 本会话已记命令（方案 A）', step3],
+      ['4. 免审基线（ALL / !排除）', step4],
+      ['5. 独立 AI 评估与最终裁决', { status: finalStatus, cls: finalCls, detail: finalDetail }]
+    ];
+
+    return '<ol class="de-pipeline">' + steps.map(([title, info]) =>
+      '<li class="de-pipe-step">' +
+        '<div class="de-pipe-step-head"><span>' + e(title) + '</span><span class="' + info.cls + '">' + e(info.status) + '</span></div>' +
+        '<div class="de-pipe-step-detail">' + e(info.detail) + '</div>' +
+      '</li>'
+    ).join('') + '</ol>';
   }
-  function audit(){
-    const list=arr(data().audit);
-    const labels={'approval.requested':'发起授权申请','approval.approved':'批准申请','approval.denied':'拒绝申请','approval.rejected':'拒绝申请','approval.expired':'申请过期','approval.cancelled':'申请已取消','approval.consumed':'处理获准请求','grant.revoked':'撤销会话授权','grant.restored':'恢复会话授权','scope.granted':'授予配置免审权限','scope.revoked':'撤销配置免审权限','command-approval.granted':'授予单命令会话复用','command-approval.revoked':'撤销单命令会话复用','node.policy':'变更节点策略','node.changed':'节点配置变化','node.removed':'节点移除','session.closed':'会话结束'};
-    const actors={system:'系统',user:'操作者',tool:'对话工具'};
-    main.innerHTML=head('操作审计',action('refresh','刷新'))+table(['时间','操作者','操作','详情'],list.map(r=>{
-      const d=r.details||{}, event=r.event||r.action;
-      const info=[d.chatId&&chatName(d),d.hostId&&(host(d.hostId)?.name||d.hostId),d.user||d.identityId,d.effectiveUser&&('执行账号 '+d.effectiveUser),d.mode&&(modes[d.mode]||d.mode),d.command,d.path,d.scope,d.kind==='configured-commands'?'按配置免审':d.kind==='host-read'?'旧版主机排查':d.kind==='network-read'?'旧版网络排查':'',d.reusedApproval&&'复用本会话人工审批',d.wholeCommand&&(d.uncheckedCommand?'免审 ALL 整行（未静态核对）':'免审 ALL 整行'),d.includeRoot&&'含管理员',d.source&&(d.name||label(data().providers,d.source)),d.status||d.result,d.previousFingerprint&&('原指纹 '+d.previousFingerprint),d.fingerprint&&('指纹 '+d.fingerprint),event==='修改首次指纹信任策略'&&(d.enabled?'启用':'关闭'),d.level&&({low:'低风险',high:'存在风险',unknown:'无法确定'}[d.level]||d.level),d.reason].filter(Boolean);
-      return [e(dateText(r.at||r.time)),e(actors[r.actor]||r.actor||'—'),e(labels[event]||event),e(info.join(' · ')||d.id||'—')];
-    }),'暂无审计记录。');
-    on(main,'refresh',refresh);
+
+  function manage() {
+    clearCountdown();
+    const ds = data();
+    const scopes = scopeOptions();
+    if (!scopes.some(([id]) => id === policyScope)) policyScope = 'global';
+
+    const topAction =
+      manageTab === 'quick' ? action('new-shortcut', '新增快捷命令', 'de-primary')
+        : manageTab === 'credentials' ? action('new-cred', '新增共享凭据', 'de-primary')
+          : manageTab === 'providers' ? action('new-provider', '配置来源插件', 'de-primary')
+            : '';
+
+    main.innerHTML = '<div class="de-container">' +
+      head('治理与配置', '管理分层命令策略、5 步评估沙箱、快捷命令、共享凭据与资产来源插件。', topAction) +
+      navTabs([
+        ['policy', '命令策略'],
+        ['quick', '快捷命令'],
+        ['credentials', '共享凭据'],
+        ['providers', '插件接入']
+      ], manageTab) +
+      '<div data-manage-panel></div></div>';
+
+    main.querySelectorAll('[data-tab]').forEach(b => {
+      b.onclick = () => { manageTab = b.dataset.tab; manage(); };
+    });
+    const panel = main.querySelector('[data-manage-panel]');
+
+    if (manageTab === 'policy') {
+      const rule = ds.policies?.[policyScope] || {};
+      const config = ds.approvalExemptions;
+      const configStatus = { active: '已生效', empty: '无可用免审规则', missing: '文件缺失，配置免审已停用', invalid: '配置无效，配置免审已停用' };
+      const defaultHostId = policyScope.startsWith('host:')
+        ? policyScope.slice(5)
+        : (arr(ds.hosts).find(h => !scope() || h.envId === scope())?.id || arr(ds.hosts)[0]?.id || '');
+
+      panel.innerHTML =
+        '<div class="de-sandbox-grid">' +
+          '<div>' +
+            '<form class="de-box" data-policy-form>' +
+              '<div class="de-section-head" style="margin-bottom:12px"><h2>分层命令策略</h2></div>' +
+              field('策略作用范围', select('scope', scopes, policyScope)) +
+              '<div class="de-grid">' +
+                field('黑名单（每行一条）', textarea('deny', arr(rule.deny).join('\n'), 'class="de-mono" rows="5" placeholder="例如 rm -rf /"')) +
+                field('白名单（每行一条）', textarea('allow', arr(rule.allow).join('\n'), 'class="de-mono" rows="5" placeholder="留空则仅过滤黑名单"')) +
+              '</div>' +
+              '<label class="de-check-row"><input type="checkbox" name="allowEnabled" ' + (rule.allowEnabled ? 'checked' : '') + '> 启用此范围的白名单</label>' +
+              field('强制人工审批规则（每行一条）', textarea('requireApproval', arr(rule.requireApproval).join('\n'), 'class="de-mono" rows="4" placeholder="例如 systemctl restart *"'),
+                '规则逐层叠加。匹配任一范围或无法静态核对时强制人工逐次审批，禁止记住复用。填写大写 ALL 表示任意命令均强制人工审批。') +
+              (policyScope === 'global'
+                ? '<label class="de-check-row"><input type="checkbox" name="forceAllApproval" ' + (rule.forceAllApproval ? 'checked' : '') + '> 全量命令人工审批（覆盖所有免审与复用）</label>' +
+                  '<label class="de-check-row"><input type="checkbox" name="aiReviewEnabled" ' + (rule.aiReviewEnabled ? 'checked' : '') + '> 启用独立 AI 风险评估（跟随当前会话模型）</label>' +
+                  '<p class="de-note">独立 AI 评估不授予额外权限，仅对已获准免审范围评估风险；免审文件写入 ALL 时实现全量 AI 审批，风险不明时交由人工确认。</p>'
+                : '') +
+              '<p class="de-note">命中任一范围的黑名单即拦截（大写 ALL 拦截全部）。已启用且非空的白名单须逐层满足。</p>' +
+              '<div class="de-form-foot"><button type="submit" class="de-btn de-primary">保存策略</button></div>' +
+            '</form>' +
+            (config
+              ? '<section class="de-box" data-exempt-box>' +
+                  '<div class="de-section-head"><h3>免审批规则文件（approval-exemptions.sudoers）</h3>' + action('refresh-exemptions', '刷新状态', 'de-sm') + '</div>' +
+                  '<p><code data-path style="overflow-wrap:anywhere"></code></p>' +
+                  '<p role="status" class="de-note" data-exempt-status></p>' +
+                  '<p class="de-note">在宿主机编辑保存后下一次调用立即生效。写入 ALL 进入免审黑名单模式，用 !/绝对路径（含通配符）排除不支持免审的命令；被排除命令仅首次需人工审批并支持同会话复用。强制人工审批规则始终优先。</p>' +
+                '</section>'
+              : '') +
+          '</div>' +
+          '<section class="de-box" data-sandbox>' +
+            '<h2>5 步策略评估沙箱</h2>' +
+            '<p class="de-note">基于已保存的策略层与宿主机免审规则文件，实时推演任意命令在目标主机上的 5 步放行路径。</p>' +
+            (arr(ds.hosts).length
+              ? '<form data-check-form>' +
+                  field('目标主机', select('host', arr(ds.hosts).map(h => [h.id, (h.name || h.address || h.id) + ' · ' + label(ds.environments, h.envId)]), defaultHostId)) +
+                  field('测试命令', input('command', '', 'required maxlength="2048" spellcheck="false" class="de-mono" placeholder="例如 df -h 或 systemctl restart nginx"')) +
+                  '<button type="submit" class="de-btn de-primary" style="width:100%">运行 5 步策略推演</button>' +
+                '</form><div data-sandbox-out></div>'
+              : '<p class="de-note">请先添加至少一台主机后再使用策略评估沙箱。</p>') +
+          '</section>' +
+        '</div>';
+
+      const form = panel.querySelector('[data-policy-form]');
+      form.elements.scope.onchange = () => { policyScope = form.elements.scope.value; manage(); };
+      form.onsubmit = async ev => {
+        ev.preventDefault();
+        const btn = form.querySelector('[type=submit]');
+        btn.disabled = true;
+        try {
+          await api('policy.set', {
+            scope: policyScope,
+            rule: {
+              deny: lines(form.elements.deny.value),
+              allow: lines(form.elements.allow.value),
+              allowEnabled: form.elements.allowEnabled.checked,
+              requireApproval: lines(form.elements.requireApproval.value),
+              ...(policyScope === 'global' ? {
+                forceAllApproval: form.elements.forceAllApproval.checked,
+                aiReviewEnabled: form.elements.aiReviewEnabled.checked
+              } : {})
+            }
+          });
+          await refresh();
+          feedback('命令策略已保存');
+        } catch (ex) { report(ex); }
+        finally { btn.disabled = false; }
+      };
+
+      if (config) {
+        const box = panel.querySelector('[data-exempt-box]');
+        const showStatus = info => {
+          box.querySelector('[data-path]').textContent = info.path;
+          box.querySelector('[data-exempt-status]').textContent =
+            (configStatus[info.status] || '状态未知') +
+            (info.detail ? ' · ' + info.detail : '') +
+            (info.all ? (info.openAll ? ' · 含 ALL：全部未排除命令免审（黑名单模式）' : ' · 含 ALL：仅可静态核对的命令免审') : '');
+        };
+        showStatus(config);
+        on(box, 'refresh-exemptions', async () => {
+          const snap = await api('snapshot', {});
+          if (snap.approvalExemptions) showStatus(snap.approvalExemptions);
+          feedback('免审规则文件状态已刷新');
+        });
+      }
+
+      const checkForm = panel.querySelector('[data-check-form]');
+      if (checkForm) {
+        const out = panel.querySelector('[data-sandbox-out]');
+        checkForm.onsubmit = async event => {
+          event.preventDefault();
+          const btn = checkForm.querySelector('button[type=submit]');
+          btn.disabled = true;
+          try {
+            const result = await api('policy.check', { hostId: checkForm.elements.host.value, command: checkForm.elements.command.value });
+            out.innerHTML = renderPolicySandboxResult(result);
+          } catch (error) {
+            out.innerHTML = '<p class="de-error-text" role="alert">' + e(error?.message || String(error)) + '</p>';
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      }
+      return;
+    }
+
+    if (manageTab === 'quick') {
+      on(main, 'new-shortcut', () => shortcutsForm());
+      panel.innerHTML = table(
+        ['名称', '命令', '作用范围', '操作'],
+        arr(ds.shortcuts).map(s => [
+          '<strong>' + e(s.name) + '</strong>',
+          '<code>' + e(s.command) + '</code>',
+          e(scopes.find(x => x[0] === s.scope)?.[1] || s.scope),
+          link('edit', s.id, '编辑')
+        ]),
+        '暂无快捷命令。点击右上角「新增快捷命令」创建常用排查指令。'
+      );
+      rows(panel, { edit: id => shortcutsForm(matches(ds.shortcuts, id)) });
+      return;
+    }
+
+    if (manageTab === 'credentials') {
+      on(main, 'new-cred', () => credentialForm());
+      const creds = arr(ds.credentials);
+      const refHosts = credId => arr(ds.hosts).filter(h => arr(h.identities).some(i => i.credentialId === credId));
+      const refProviders = credId => arr(ds.providers).filter(p => Object.values(p.credentialMap || {}).includes(credId));
+
+      panel.innerHTML = table(
+        ['凭据名称', '认证方式', '当前版本', '引用追踪', '操作'],
+        creds.map(c => {
+          const usedHosts = refHosts(c.id);
+          const usedProviders = refProviders(c.id);
+          const refSummary = usedHosts.length || usedProviders.length
+            ? usedHosts.length + ' 台主机' + (usedProviders.length ? ' · ' + usedProviders.length + ' 个来源映射' : '')
+            : '未被引用';
+          const refNames = usedHosts.slice(0, 3).map(h => h.name).join('、') + (usedHosts.length > 3 ? ' 等' : '');
+          return [
+            '<strong>' + e(c.name) + '</strong>',
+            c.type === 'password' ? '密码' : '私钥',
+            '<span class="de-tabular">v' + e(c.revision ?? 1) + '</span>',
+            '<span>' + e(refSummary) + '</span>' + (refNames ? '<small>' + e(refNames) + '</small>' : ''),
+            link('edit', c.id, '轮换 / 更新')
+          ];
+        }),
+        '暂无共享凭据。可在每台主机单独配置本机密码，或在此添加供多台主机复用的共享密钥/密码。'
+      );
+      rows(panel, { edit: id => credentialForm(matches(creds, id)) });
+      return;
+    }
+
+    // manageTab === 'providers'
+    on(main, 'new-provider', () => providerForm());
+    const list = arr(ds.providers);
+    panel.innerHTML = table(
+      ['来源插件', '允许写入的环境', '凭据映射数', '旧协议修订', '操作'],
+      list.map(s => [
+        '<strong>' + e(s.name || s.id) + '</strong>' + (s.name && s.name !== s.id ? '<small>' + e(s.id) + '</small>' : ''),
+        e(arr(s.environmentIds).map(k => label(ds.environments, k)).join('、') || '—'),
+        '<span class="de-tabular">' + Object.keys(s.credentialMap || {}).length + '</span>',
+        '<span class="de-tabular">' + e(s.revision ?? '—') + '</span>',
+        '<div class="de-row-actions">' +
+          link('config', s.id, '配置') +
+          link('rename', s.id, '改名') +
+          link('remove', s.id, '删除', 'de-destructive') +
+        '</div>'
+      ]),
+      '暂无已配置的资产来源插件。点击右上角「配置来源插件」接入外部 CMDB 或云资源同步器。'
+    );
+    rows(panel, {
+      config: id => providerForm(matches(list, id)),
+      rename: id => {
+        const source = matches(list, id);
+        bindForm('修改来源名称', field('显示名称', input('name', source.name || id, 'required maxlength="120"'), '来源标识 ' + id + ' 用于绑定上游插件。'), '保存', async v => {
+          await api('provider.rename', { id, name: v.name, expectedVersion: source.configVersion });
+          await saved('来源名称已更新');
+        });
+      },
+      remove: id => {
+        const source = matches(list, id);
+        confirm('删除来源插件接入', '删除「' + (source.name || id) + '」后将停止接收其资产同步。已导入的主机将转为手动维护，保留环境、登录设置和会话授权。', '删除接入', async () => {
+          await api('provider.delete', { id, expectedVersion: source.configVersion });
+          await saved('来源接入已删除');
+        });
+      }
+    });
   }
-  const pages={assets,credentials,commands,sessions,access:accessQueue,providers,audit};
-  return {verifyHost:id=>trust(host(id)),reviewApproval:id=>requestForm(arr(data().pending).find(r=>r.id===id)),
-    render(route){const render=pages[route];if(!render)throw Error('页面不存在');render();}};
+
+  const pages = { assets, approvals, audit, manage };
+
+  return {
+    verifyHost: id => trust(host(id)),
+    inspectHost: id => hostDetail(id),
+    accessHost: id => accessHost(id),
+    reviewApproval: id => requestForm(arr(data().pending).find(r => r.id === id)),
+    setTab(route, tab) {
+      if (route === 'assets' && ['hosts', 'workspaces', 'sources'].includes(tab)) assetTab = tab;
+      if (route === 'approvals' && ['pending', 'grants', 'connections'].includes(tab)) approvalTab = tab;
+      if (route === 'manage' && ['policy', 'quick', 'credentials', 'providers'].includes(tab)) manageTab = tab;
+    },
+    render(route) {
+      const render = pages[route];
+      if (!render) throw Error('页面不存在');
+      render();
+    }
+  };
 }
