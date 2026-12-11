@@ -72,7 +72,12 @@ export class HumanAnswers {
           return send(res,409,{error:'请刷新页面，核对全部命令后再授权'});
         if(Object.hasOwn(payload,'reviewedPlan') && !(commandPlan && allow && payload.reviewedPlan===true))
           return send(res,409,{error:'命令组确认与当前请求不匹配'});
-        if (Object.hasOwn(payload,'scope') || Object.hasOwn(payload,'includeRoot')) {
+        const wantsScope=Object.hasOwn(payload,'scope') || Object.hasOwn(payload,'includeRoot');
+        const wantsRemember=Object.hasOwn(payload,'rememberCommand');
+        if (wantsScope && wantsRemember) {
+          return send(res,409,{error:'不能同时选择免审范围和单命令会话复用'});
+        }
+        if (wantsScope) {
           const offer=row.details.scopeOffer;
           if (commandPlan || !allow || !offersConfiguredScope(offer,payload.scope) ||
               typeof payload.includeRoot!=='boolean' ||
@@ -80,6 +85,11 @@ export class HumanAnswers {
             return send(res,409,{error:'本次申请没有提供所选范围'});
           }
           row.finish({allow:true,scope:payload.scope,includeRoot:payload.includeRoot});
+        } else if (wantsRemember) {
+          if (commandPlan || !allow || payload.rememberCommand!==true || row.details.kind!=='run' || row.details.allowSessionRemember!==true) {
+            return send(res,409,{error:'本次申请不支持本会话允许此命令'});
+          }
+          row.finish({allow:true,rememberCommand:true});
         } else {
           row.finish(commandPlan && allow?{allow:true,reviewedPlan:true}:allow);
         }

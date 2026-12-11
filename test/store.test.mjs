@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
+import { parseExemptions } from '../lib/task-scope.mjs';
 
 function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'dsh-store-test-'));
@@ -133,6 +134,48 @@ test('restricted compound and literal arguments retain shell boundaries, incompl
   policy([],[]);
   assert(check('pwd # host shell option').allowed);
   assert(check('printf hi | xargs echo').allowed);
+});
+test('a whole ALL entry lets every scope deny, allow or require review for any command',t=>{
+  const {s}=fixture(t);bootstrap(s);
+  s.setPolicy('global',{allowEnabled:true,allow:['ALL'],deny:[]});
+  for(const command of ['pwd','ls -la /tmp','df -h | sort','systemctl restart app-a'])
+    assert.equal(s.evaluate('vm-1',command).allowed,true,command);
+  s.setPolicy('env:default',{allowEnabled:false,allow:[],deny:['ALL']});
+  const blocked=s.evaluate('vm-1','pwd');
+  assert.equal(blocked.allowed,false);
+  assert.equal(blocked.scope,'env:default');
+  assert.equal(blocked.ruleIndex,1);
+  s.setPolicy('env:default',{allowEnabled:false,allow:[],deny:[]});
+  s.setPolicy('global',{allowEnabled:false,allow:[],deny:[],requireApproval:['ALL']});
+  const review=s.approvalPolicy('vm-1','pwd');
+  assert.equal(review.required,true);
+  assert.equal(review.ruleIndex,1);
+  assert.match(review.reason,/强制审批规则第 1 条要求人工审批（ALL）/);
+  s.setPolicy('global',{allowEnabled:false,allow:[],deny:[],requireApproval:[]});
+  assert.equal(s.approvalPolicy('vm-1','pwd').required,false);
+});
+test('a whole-command exemption keeps path rules effective for unprefixed programs',t=>{
+  const {s}=fixture(t);bootstrap(s);
+  const stages=command=>parseExemptions('ALL\n').readCommand(command).stages;
+  s.setPolicy('global',{allowEnabled:false,allow:[],deny:['/usr/bin/rm -rf']});
+  assert.equal(s.evaluate('vm-1','rm -rf /tmp/x',stages('rm -rf /tmp/x')).allowed,false);
+  assert.equal(s.evaluate('vm-1','ls -la',stages('ls -la')).allowed,true);
+  // 调用里写出的其他绝对路径不受这条规则影响。
+  assert.equal(s.evaluate('vm-1','/bin/rm -rf /tmp/x',stages('/bin/rm -rf /tmp/x')).allowed,true);
+  // 没有免审阶段可核对时，带路径的规则仍只匹配该路径。
+  assert.equal(s.evaluate('vm-1','rm -rf /tmp/x').allowed,true);
+  // 开启 unresolvedPrograms 时，重定向或经 sudo 包装的裸命令同样命中绝对路径黑名单与强制审批。
+  assert.equal(s.evaluate('vm-1','rm -rf /tmp/x 2>/dev/null',undefined,{unresolvedPrograms:true}).allowed,false);
+  assert.equal(s.evaluate('vm-1','sudo rm -rf /tmp/x',stages('sudo rm -rf /tmp/x')).allowed,false);
+  s.setPolicy('global',{allowEnabled:false,allow:[],deny:[],requireApproval:['/usr/bin/rm -rf']});
+  assert.equal(s.approvalPolicy('vm-1','rm -rf /tmp/x 2>/dev/null',undefined,{unresolvedPrograms:true}).required,true);
+  assert.equal(s.approvalPolicy('vm-1','sudo rm -rf /tmp/x',stages('sudo rm -rf /tmp/x')).required,true);
+  // 带引号的 "ALL" 是字面程序名，不是通配符 ALL。
+  s.setPolicy('global',{allowEnabled:false,allow:[],deny:['"ALL"'],requireApproval:['"ALL"']});
+  assert.equal(s.evaluate('vm-1','pwd').allowed,true);
+  assert.equal(s.approvalPolicy('vm-1','pwd').required,false);
+  assert.equal(s.evaluate('vm-1','ALL').allowed,false);
+  assert.equal(s.approvalPolicy('vm-1','ALL').required,true);
 });
 test('manual imports preserve multiple identities, do not overwrite host trust or secret fields',t=>{
   const {s}=fixture(t);bootstrap(s);

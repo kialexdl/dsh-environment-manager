@@ -237,7 +237,9 @@ test('native host binds providers to scoped capabilities, rejects stale tool con
     assert.equal(snapshot.connections.length,0);
     const envelope={schemaVersion:1,mode:'partial',revision:1,hosts:[]};
     assert.throws(()=>sink.sync(envelope,{preview:true}),/未配置此来源/);
-    assert.deepEqual(Object.keys(sink),['sync']);
+    // 能力对象带绑定的来源标识，来源插件据此精确路由（见 dsh/host.js bindProviders）。
+    assert.deepEqual(Object.keys(sink),['source','sync']);
+    assert.equal(sink.source,'supplier');
     const {registerInventorySource}=await import('../dsh/provider.js');
     let connector;
     registerInventorySource(scope,'new-source',{name:'测试来源',mappingVersion:()=> 'mapping-1',

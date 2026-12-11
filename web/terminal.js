@@ -152,28 +152,32 @@ export async function mountTerminal(container, api, options = {}) {
       }
     }else code=el('pre','',req.action.command||req.command);
     const controls=el('div','et-toolbar-group');
-    const decide=async allow=>{
+    const canRemember=req.action.kind==='run' && (req.allowSessionRemember===true || req.action.allowSessionRemember===true);
+    const decide=async (allow,{rememberCommand=false}={})=>{
       if(decidingApproval || stopped || displayedApproval!==req.id)return;
       decidingApproval=req.id;
       for(const b of controls.children)b.disabled=true;
       try{
-        const decision=await api('access.decide',{id:req.id,allow,...(plan&&allow?{reviewedPlan:true}:{})});
+        const decision=await api('access.decide',{id:req.id,allow,...(plan&&allow?{reviewedPlan:true}:{}),...(rememberCommand?{rememberCommand:true}:{})});
         if(stopped)return;
         if(decision.status!==(allow?'approved':'rejected'))throw Error('请求已失效');
         snap={...snap,pending:snap.pending.filter(r=>r.id!==req.id)};
         refreshApproval();
-        notify(allow?(plan?'已允许此命令组。':'已允许本次执行。'):'已拒绝此次请求。');
+        notify(allow?(plan?'已允许此命令组。':rememberCommand?'已允许并记住本会话复用此命令。':'已允许本次执行。'):'已拒绝此次请求。');
         if(options.refreshSnapshot)await options.refreshSnapshot();
       }catch(error){if(!stopped)err(error);}
       finally{decidingApproval=null;for(const b of controls.children)b.disabled=false;}
     };
-    const accept=btn(plan?'允许此命令组':'允许本次执行',()=>decide(true),'et-primary');
+    const accept=btn(plan?'允许此命令组':'仅允许本次执行',()=>decide(true),canRemember?'':'et-primary');
     if(plan&&!(req.action.commands?.length>=2))accept.disabled=true;
     controls.append(btn('拒绝',()=>decide(false)),accept);
-    if((req.scopeOffer||req.action.scopeOffer)?.kind==='configured-commands' && options.reviewApproval)
+    if(canRemember)controls.append(btn('本会话允许此命令',()=>decide(true,{rememberCommand:true}),'et-primary'));
+    const offer=req.scopeOffer||req.action.scopeOffer;
+    if(offer?.kind==='configured-commands' && options.reviewApproval)
       controls.append(btn('按配置免审…',()=>options.reviewApproval(req.id)));
     approval.append(label);
     if(plan)approval.append(el('span','et-muted','批准后 5 分钟内，可在当前终端按顺序各执行一次。'));
+    if(offer?.allCommands)approval.append(el('span','et-muted',offer.openAll?'规则文件含 ALL：覆盖全部未排除命令与应答。':'规则文件含 ALL：仅覆盖可静态核对的命令。'));
     if(req.action.switchCommand)approval.append(el('span','et-muted','先执行 '+req.action.switchCommand));
     approval.append(code,controls);scheduleFit();
   }

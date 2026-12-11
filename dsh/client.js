@@ -60,18 +60,20 @@ window.__ModuleLoader__.load({
         return ()=>{if(d.open && typeof d.close==='function')d.close();};
       },[row.id]);
       const button=(label,action,disabled=false)=>el('button',{type:'button',disabled:busy||disabled,onClick:action},label);
-      const choose=async (allow,scope=false)=>{
+      const choose=async (allow,{scope=false,rememberCommand=false}={})=>{
         if(busy)return;setBusy(true);setError('');
         try {
           const result=await fetch(route(),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-DSH-Environment-UI':'1'},
             body:JSON.stringify({id:row.id,chatId:row.chatId,challenge:row.challenge,allow,
-              ...(allow && plan?{reviewedPlan:true}:{}),...(scope?{scope:offer.kind,includeRoot}: {})})});
+              ...(allow && plan?{reviewedPlan:true}:{}),...(scope?{scope:offer.kind,includeRoot}:{}),
+              ...(rememberCommand?{rememberCommand:true}:{})})});
           if(!result.ok){const detail=await result.json().catch(()=>null);throw Error(detail?.error||'本次申请已失效，或当前浏览器无权审批。');}
           resolve();
         } catch(e){setError(e.message);setBusy(false);}
       };
       const connection=row.kind==='connect',plan=row.kind==='command_plan',input=row.kind==='terminal_reply';
       const switching=row.kind==='elevate' || row.kind==='switch_root';
+      const canRemember=row.kind==='run' && row.allowSessionRemember===true;
       const offer=row.scopeOffer?.kind==='configured-commands'?row.scopeOffer:null;
       const needsRoot=switching || (row.expectedUser==='root' && row.user!=='root');
       const rootOption=!!(offer?.rootRevision && offer.rootCommand);
@@ -83,6 +85,8 @@ window.__ModuleLoader__.load({
       if(plan)facts.push(['执行账号',row.expectedUser]);
       else if(!connection)facts.push(['当前账号',row.expectedUser],[switching?'切换目标':'执行账号',switching?'root':row.expectedUser],[input?'任务与应答':'命令',row.command]);
       if(offer)facts.push(['免审规则文件',offer.configFile]);
+      if(offer?.allCommands)facts.push(['免审范围',offer.openAll?'含 ALL：全部命令与应答（未排除项）':'含 ALL：仅可静态核对的命令']);
+      const scopeHint=offer?.openAll?'当前文件包含不限参数的 ALL，覆盖全部未排除命令与应答。':offer?.allCommands?'当前文件包含 ALL，仅覆盖可静态核对的命令。':'';
       return el('dialog',{ref,onCancel:e=>{e.preventDefault();later();},style:{color:'var(--dsw-alias-label-primary, CanvasText)',background:'var(--dsw-alias-bg-layer-2, Canvas)',border:'1px solid var(--dsw-alias-border-l3, currentColor)',borderRadius:8,padding:20,maxWidth:'min(90vw, 540px)',maxHeight:'85vh',overflow:'auto'}},
         el('h3',null,input?'向当前程序发送这次应答？':plan?'允许此命令组？':connection?'允许此对话接入节点？':switching?'在共享终端切换用户？':'允许执行这条命令？'),el('dl',{style:{display:'grid',gridTemplateColumns:'6em minmax(0, 1fr)',gap:'6px 10px'}},
           ...facts.flatMap(([k,v])=>[el('dt',{key:k},k),el('dd',{key:k+'v',style:{margin:0,overflowWrap:'anywhere',whiteSpace:'pre-wrap'}},v)])),
@@ -91,11 +95,12 @@ window.__ModuleLoader__.load({
         rootOption&&el('label',{style:{display:'block',overflowWrap:'anywhere'}},
           el('input',{type:'checkbox',disabled:busy,checked:includeRoot,onChange:event=>setIncludeRoot(event.target.checked)}),
           ' 允许切换到管理员，并以该身份使用免审规则（'+offer.rootCommand+'）'),
-        el('p',null,plan?'批准后 5 分钟内，本对话可在此终端按顺序各执行一次。':offer?'按配置授权后，本对话中匹配文件规则的命令免逐条审批。黑白名单仍生效，可在「命令与策略 → 命令策略」核对文件位置。':connection?'本次授权允许该对话连接并请求执行命令。':row.reason),
+        el('p',null,plan?'批准后 5 分钟内，本对话可在此终端按顺序各执行一次。':offer?'按配置授权后，本对话中匹配文件规则的命令免逐条审批。'+scopeHint+'黑白名单和强制审批规则仍生效，可在「命令与策略 → 命令策略」核对文件位置。':connection?'本次授权允许该对话连接并请求执行命令。':canRemember?'本次确认用于执行所示命令；选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。':row.reason),
         error&&el('p',{role:'alert'},error),el('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
           button('稍后处理',later),button('拒绝',()=>choose(false)),
           button(input?'发送本次应答':plan?'允许此命令组':connection?(offer?'仅允许接入节点':'允许此对话接入'):switching?'仅允许本次切换':'仅允许本次执行',()=>choose(true),plan&&!(row.commands?.length>=2)),
-          offer&&button((connection?'允许接入并按配置免审':'按配置免审')+(includeRoot?'（含管理员）':''),()=>choose(true,true),needsRoot&&!includeRoot)));
+          canRemember&&button('本会话允许此命令',()=>choose(true,{rememberCommand:true})),
+          offer&&button((connection?'允许接入并按配置免审':'按配置免审')+(includeRoot?'（含管理员）':''),()=>choose(true,{scope:true}),needsRoot&&!includeRoot)));
     }
     const mountedHeaders=new Set();
     function useCommandSubmission(sessionId) {

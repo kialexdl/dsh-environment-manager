@@ -544,9 +544,9 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
       '<div class="de-grid">'+field('黑名单（每行一条）',textarea('deny',arr(rule.deny).join('\n'),'class="de-mono" rows="5"'))+
       field('白名单（每行一条）',textarea('allow',arr(rule.allow).join('\n'),'class="de-mono" rows="5"'))+'</div>'+
       '<label><input type="checkbox" name="allowEnabled" '+(rule.allowEnabled?'checked':'')+'> 启用此范围的白名单</label>'+
-      field('强制人工审批规则（每行一条）',textarea('requireApproval',arr(rule.requireApproval).join('\n'),'class="de-mono" rows="5"'),'规则叠加，匹配任一范围或无法静态核对时要求人工审批，不会解除命令访问限制。')+
-      (policyScope==='global'?'<label><input type="checkbox" name="forceAllApproval" '+(rule.forceAllApproval?'checked':'')+'> 全量命令人工审批</label><br><label><input type="checkbox" name="aiReviewEnabled" '+(rule.aiReviewEnabled?'checked':'')+'> 启用独立 AI 风险评估（跟随当前会话模型）</label><p class="de-note">模型评估不授予新的执行权限；仅已获准的免审范围可直接执行。风险不明时交由人工确认。</p>':'')+
-      '<p class="de-note">命中任一范围的黑名单即拦截。已启用且非空的白名单须逐层满足。白名单留空时，仅过滤黑名单。</p>'+
+      field('强制人工审批规则（每行一条）',textarea('requireApproval',arr(rule.requireApproval).join('\n'),'class="de-mono" rows="5"'),'规则叠加，匹配任一范围或无法静态核对时要求人工审批，不会解除命令访问限制。填写大写 ALL 表示任意命令都要求人工审批。')+
+      (policyScope==='global'?'<label><input type="checkbox" name="forceAllApproval" '+(rule.forceAllApproval?'checked':'')+'> 全量命令人工审批</label><br><label><input type="checkbox" name="aiReviewEnabled" '+(rule.aiReviewEnabled?'checked':'')+'> 启用独立 AI 风险评估（跟随当前会话模型）</label><p class="de-note">模型评估不授予新的执行权限；仅已获准的免审范围可直接执行。免审批规则文件写入 ALL 时，评估覆盖全部命令，即全量 AI 审批。风险不明时交由人工确认。</p>':'')+
+      '<p class="de-note">命中任一范围的黑名单即拦截，填写大写 ALL 表示拦截任意命令。已启用且非空的白名单须逐层满足，填写大写 ALL 表示允许任意命令。白名单留空时，仅过滤黑名单。</p>'+
       '<div class="de-form-foot"><button type="submit" class="de-btn de-primary">保存策略</button></div></form>';
     const config=ds.approvalExemptions;
     if(config){
@@ -554,11 +554,12 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
       const box=document.createElement('section');
       box.className='de-box';
       box.innerHTML='<h3>免审批规则文件</h3><p><code data-path style="overflow-wrap:anywhere"></code></p>'+
-        '<p role="status"></p><p class="de-note">在宿主机编辑此文件。保存后下一次调用即使用新配置。获准使用此文件的对话可免审执行匹配的命令。上方的黑白名单和强制人工审批规则仍然生效。</p>'+
+        '<p role="status"></p><p class="de-note">在宿主机编辑此文件。保存后下一次调用即使用新配置。获准使用此文件的对话可免审执行匹配的命令。写入 ALL 即进入免审黑名单模式，可用 !/绝对路径（含通配符）排除不支持免审的命令；被排除命令仅首次需人工确认，审批时可选「本会话允许此命令」以在同会话复用结论。黑白名单和强制人工审批规则始终生效。</p>'+
         action('refresh-exemptions','刷新状态');
       const showStatus=info=>{
         box.querySelector('[data-path]').textContent=info.path;
-        box.querySelector('[role=status]').textContent=(configStatus[info.status]||'状态未知')+(info.detail?' · '+info.detail:'');
+        box.querySelector('[role=status]').textContent=(configStatus[info.status]||'状态未知')+(info.detail?' · '+info.detail:'')+
+          (info.all?(info.openAll?' · 含 ALL：全部命令免审（含无法静态核对的行）':' · 含 ALL：仅可静态核对的命令免审'):'');
       };
       showStatus(config);panel.append(box);
       on(box,'refresh-exemptions',async()=>{showStatus((await api('snapshot',{})).approvalExemptions);});
@@ -592,10 +593,13 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
     const online=g=>arr(ds.connections).some(c=>c.hostId===id&&(c.chatId||c.chat)===(g.chatId||g.chat)&&c.identityId===g.identityId&&c.state!=='closed'&&c.online!==false);
     const scopeList=(items,key)=>items.map((g,i)=>{
       const hasScope=key!=='restore' && g.taskScope?.kind==='configured-commands';
+      const remembered=key!=='restore' ? Number(g.approvedCommands||0) : 0;
       const scope=hasScope?'按配置免审'+(g.taskScope.includeRoot?'（含管理员）':''):'仅节点接入';
+      const meta=[scope,remembered?'已记 '+remembered+' 条命令':'',online(g)?'已连接':'未连接'].filter(Boolean).join(' · ');
       return '<li><div><strong>'+e(chatName(g))+'</strong><small>'+e(g.user||g.identityId)+' · '+
-        (key==='restore'?'已撤销':(scope+' · '+(online(g)?'已连接':'未连接')))+'</small></div><div class="de-row-actions">'+
+        (key==='restore'?'已撤销':meta)+'</small></div><div class="de-row-actions">'+
         (hasScope?link('revokeScope',i,'撤销配置免审'):'')+
+        (remembered?link('revokeCommands',i,'撤销已记命令'):'')+
         (key==='restore'&&mode==='deny'?'':link(key,i,key==='restore'?'恢复节点接入':'撤销节点接入'))+'</div></li>';
     }).join('');
     const body=dialog('节点授权','<p class="de-node-top"><strong>'+e(h.name)+'</strong> · '+e(label(ds.environments,h.envId))+' · '+e(h.address)+'</p>'+
@@ -613,14 +617,16 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
     on(body,'save',async()=>{const selected=chosen();await api('access.mode',{hostId:id,mode:selected});await refresh();accessHost(id);feedback('节点访问方式已更新');});
     const grantChange=(method,row)=>{
       if(!row)throw Error('该授权已发生变化，请重新打开节点授权');
-      const caption={restore:'恢复节点接入',revoke:'撤销节点接入',revokeScope:'撤销配置免审'}[method];
-      const impact={restore:'该对话将重新获得此账号的接入权限。',revoke:'撤销此账号的接入和免审授权，并断开连接。',
-        revokeScope:'撤销该对话在此账号上的免审授权。节点接入许可继续有效。'}[method];
+      const caption={restore:'恢复节点接入',revoke:'撤销节点接入',revokeScope:'撤销配置免审',revokeCommands:'撤销已记命令'}[method];
+      const impact={restore:'该对话将重新获得此账号的接入权限。',revoke:'撤销此账号的接入、免审与已记命令授权，并断开连接。',
+        revokeScope:'撤销该对话在此账号上的免审授权。节点接入许可继续有效。',
+        revokeCommands:'撤销该对话在此账号上记住的单命令复用审批，后续再次执行需重新确认。'}[method];
       confirm(caption,chatName(row)+' · '+(row.user||row.identityId)+'@'+h.name+'。'+impact,caption,async()=>{
         await api('access.'+method,targetBody(row));await refresh();accessHost(id);feedback('授权已更新');
       });
     };
     rows(body,{revoke:n=>grantChange('revoke',grants[Number(n)]),revokeScope:n=>grantChange('revokeScope',grants[Number(n)]),
+      revokeCommands:n=>grantChange('revokeCommands',grants[Number(n)]),
       restore:n=>grantChange('restore',except[Number(n)]),decide:key=>requestForm(arr(ds.pending).find(r=>r.id===key))});
   }
   function showRequestAction(row){
@@ -635,6 +641,7 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
     const h=host(req.hostId), a=req.action||{};
     const switching=a.kind==='elevate'||a.kind==='switch_root';
     const plan=a.kind==='command_plan',input=a.kind==='terminal_reply',once=a.kind==='run'||switching||input;
+    const canRemember=a.kind==='run' && (req.allowSessionRemember===true || a.allowSessionRemember===true);
     const proposal=req.scopeOffer||a.scopeOffer;
     const offer=proposal?.kind==='configured-commands'?proposal:null;
     const needsRoot=switching || (a.expectedUser==='root' && req.user!=='root');
@@ -648,15 +655,18 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
     if(once)details.push(['当前账号',a.expectedUser||req.user||req.identityId],[switching?'切换目标':'执行账号',switching?'root':a.expectedUser||req.user||req.identityId]);
     if(input)details.push(['当前提示',a.prompt],['拟发送',a.replyLabel]);
     if(offer)details.push(['免审规则文件',offer.configFile]);
+    if(offer?.allCommands)details.push(['免审范围',offer.openAll?'含 ALL：全部命令与应答（未排除项）':'含 ALL：仅可静态核对的命令']);
     if(a.switchCommand)details.push(['先执行的切换命令',a.switchCommand]);
     if(req.expiresAt)details.push(['请求有效至',dateText(req.expiresAt)]);
+    const scopeHint=offer?.openAll?'当前文件包含不限参数的 ALL，覆盖全部未排除命令与应答。':offer?.allCommands?'当前文件包含 ALL，仅覆盖可静态核对的命令。':'';
     const body=dialog(input?'向当前程序发送这次应答？':plan?'允许此命令组？':once?'允许在共享终端执行？':'允许对话接入节点？','<dl class="de-kv">'+details.map(([t,v])=>'<dt>'+e(t)+'</dt><dd>'+e(v)+'</dd>').join('')+'</dl>'+
       (plan?'<ol aria-label="待授权的命令">'+arr(a.commands).map(command=>'<li><pre class="de-exact-command">'+e(command)+'</pre></li>').join('')+'</ol><p>批准后 5 分钟内，本对话可在此终端按顺序各执行一次。</p>':'')+
       (once?'<pre class="de-exact-command">'+e(showRequestAction(req))+'</pre>':'')+
       (rootOption?'<label class="de-mode"><input name="includeRoot" type="checkbox"><span>允许切换到管理员，并以该身份使用免审规则（'+e(offer.rootCommand)+'）</span></label>':'')+
-      (offer?'<p>按配置授权后，本对话中匹配文件规则的命令免逐条审批。黑白名单仍生效，可在「命令与策略 → 命令策略」核对文件位置。</p>':a.kind==='connect'?'<p>本次授权允许该对话连接并请求执行命令。</p>':'')+
+      (offer?'<p>按配置授权后，本对话中匹配文件规则的命令免逐条审批。'+scopeHint+'黑白名单和强制审批规则仍生效，可在「命令与策略 → 命令策略」核对文件位置。</p>':canRemember?'<p>选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。</p>':a.kind==='connect'?'<p>本次授权允许该对话连接并请求执行命令。</p>':'')+
       '<div class="de-form-foot">'+action('later','稍后处理')+action('no','拒绝')+
-      action('yes',input?'发送本次应答':plan?'允许此命令组':switching?'仅允许本次切换':once?'仅允许本次执行':offer?'仅允许接入节点':'允许此对话接入',offer?'':'de-primary')+
+      action('yes',input?'发送本次应答':plan?'允许此命令组':switching?'仅允许本次切换':once?'仅允许本次执行':offer?'仅允许接入节点':'允许此对话接入',(offer||canRemember)?'':'de-primary')+
+      (canRemember?action('remember','本会话允许此命令',offer?'':'de-primary'):'')+
       (offer?action('scope','按配置免审','de-primary'):'')+'</div>');
     on(body,'later',closeDialog);
     const rootBox=body.querySelector('[name=includeRoot]'),scopeButton=body.querySelector('[data-action=scope]');
@@ -667,20 +677,21 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
     };
     if(rootBox)rootBox.onchange=updateScope;
     updateScope();
-    const decide=async (allow,scope=false)=>{
+    const decide=async (allow,{scope=false,rememberCommand=false}={})=>{
       if(plan&&allow&&arr(a.commands).length<2)throw Error('命令组不完整，请刷新页面。');
       const includeRoot=!!rootBox?.checked;
       const buttons=Array.from(body.querySelectorAll('button'));buttons.forEach(b=>b.disabled=true);
       if(rootBox)rootBox.disabled=true;
       try{
-        const decision=await api('access.decide',{id:req.id,allow,...(plan&&allow?{reviewedPlan:true}:{}),...(scope?{scope:offer.kind,includeRoot}:{})});
+        const decision=await api('access.decide',{id:req.id,allow,...(plan&&allow?{reviewedPlan:true}:{}),...(scope?{scope:offer.kind,includeRoot}:{}),...(rememberCommand?{rememberCommand:true}:{})});
         if(decision.status!==(allow?'approved':'rejected'))throw Error('这项请求已处理或失效，请刷新查看。');
-        await saved(scope?'已授权本对话按配置免审':allow?(plan?'已允许此命令组':once?'已允许本次操作':'已允许对话接入'):'已拒绝此次请求');
+        await saved(scope?'已授权本对话按配置免审':rememberCommand?'已允许并记住本会话复用此命令':allow?(plan?'已允许此命令组':once?'已允许本次操作':'已允许对话接入'):'已拒绝此次请求');
       }
       catch(ex){buttons.forEach(b=>b.disabled=false);if(rootBox)rootBox.disabled=false;updateScope();throw ex;}
     };
     on(body,'yes',()=>decide(true));on(body,'no',()=>decide(false));
-    if(scopeButton)on(body,'scope',()=>decide(true,true));
+    if(canRemember)on(body,'remember',()=>decide(true,{rememberCommand:true}));
+    if(scopeButton)on(body,'scope',()=>decide(true,{scope:true}));
   }
   function accessQueue(){
     const list=arr(data().pending);
@@ -766,11 +777,11 @@ export function createAdmin({main,getData,api,dialog,closeDialog,go,refresh,feed
   }
   function audit(){
     const list=arr(data().audit);
-    const labels={'approval.requested':'发起授权申请','approval.approved':'批准申请','approval.denied':'拒绝申请','approval.rejected':'拒绝申请','approval.expired':'申请过期','approval.cancelled':'申请已取消','approval.consumed':'处理获准请求','grant.revoked':'撤销会话授权','grant.restored':'恢复会话授权','scope.granted':'授予配置免审权限','scope.revoked':'撤销配置免审权限','node.policy':'变更节点策略','node.changed':'节点配置变化','node.removed':'节点移除','session.closed':'会话结束'};
+    const labels={'approval.requested':'发起授权申请','approval.approved':'批准申请','approval.denied':'拒绝申请','approval.rejected':'拒绝申请','approval.expired':'申请过期','approval.cancelled':'申请已取消','approval.consumed':'处理获准请求','grant.revoked':'撤销会话授权','grant.restored':'恢复会话授权','scope.granted':'授予配置免审权限','scope.revoked':'撤销配置免审权限','command-approval.granted':'授予单命令会话复用','command-approval.revoked':'撤销单命令会话复用','node.policy':'变更节点策略','node.changed':'节点配置变化','node.removed':'节点移除','session.closed':'会话结束'};
     const actors={system:'系统',user:'操作者',tool:'对话工具'};
     main.innerHTML=head('操作审计',action('refresh','刷新'))+table(['时间','操作者','操作','详情'],list.map(r=>{
       const d=r.details||{}, event=r.event||r.action;
-      const info=[d.chatId&&chatName(d),d.hostId&&(host(d.hostId)?.name||d.hostId),d.user||d.identityId,d.mode&&(modes[d.mode]||d.mode),d.command,d.path,d.scope,d.kind==='configured-commands'?'按配置免审':d.kind==='host-read'?'旧版主机排查':d.kind==='network-read'?'旧版网络排查':'',d.includeRoot&&'含管理员',d.source&&(d.name||label(data().providers,d.source)),d.status||d.result,d.previousFingerprint&&('原指纹 '+d.previousFingerprint),d.fingerprint&&('指纹 '+d.fingerprint),event==='修改首次指纹信任策略'&&(d.enabled?'启用':'关闭'),d.level&&({low:'低风险',high:'存在风险',unknown:'无法确定'}[d.level]||d.level),d.reason].filter(Boolean);
+      const info=[d.chatId&&chatName(d),d.hostId&&(host(d.hostId)?.name||d.hostId),d.user||d.identityId,d.effectiveUser&&('执行账号 '+d.effectiveUser),d.mode&&(modes[d.mode]||d.mode),d.command,d.path,d.scope,d.kind==='configured-commands'?'按配置免审':d.kind==='host-read'?'旧版主机排查':d.kind==='network-read'?'旧版网络排查':'',d.reusedApproval&&'复用本会话人工审批',d.wholeCommand&&(d.uncheckedCommand?'免审 ALL 整行（未静态核对）':'免审 ALL 整行'),d.includeRoot&&'含管理员',d.source&&(d.name||label(data().providers,d.source)),d.status||d.result,d.previousFingerprint&&('原指纹 '+d.previousFingerprint),d.fingerprint&&('指纹 '+d.fingerprint),event==='修改首次指纹信任策略'&&(d.enabled?'启用':'关闭'),d.level&&({low:'低风险',high:'存在风险',unknown:'无法确定'}[d.level]||d.level),d.reason].filter(Boolean);
       return [e(dateText(r.at||r.time)),e(actors[r.actor]||r.actor||'—'),e(labels[event]||event),e(info.join(' · ')||d.id||'—')];
     }),'暂无审计记录。');
     on(main,'refresh',refresh);

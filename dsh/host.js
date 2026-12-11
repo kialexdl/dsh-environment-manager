@@ -38,7 +38,7 @@ const shapes=[
   ['env_approve_plan','approve_plan','将已确定的 2 至 12 条命令按执行顺序交给操作者一次审批。在已连接的终端以当前账号申请。批准后取得计划编号，后续逐条调用 env_run 时带上该编号。',{
     ...target,commands:{type:'array',minItems:2,maxItems:12,items:{...string,maxLength:2048},description:'逐条列出单行命令原文，顺序与后续执行一致，合计最多 4096 字节。'}
   }],
-  ['env_run','run','在当前共享终端执行单条或复合命令。按配置免审时须逐项匹配。连续调用与人工控制台共享当前账号和目录。免审启动的外部程序使用空环境。命令组已获批准时传回计划编号。强制人工审批规则优先；可提供 purpose 说明本次目的。',{
+  ['env_run','run','在当前共享终端执行单条或复合命令。按配置免审时须逐项匹配，配置中的 ALL 条目按原文执行整行。连续调用与人工控制台共享当前账号、目录和环境变量。其他免审条目启动的外部程序使用空环境。命令组已获批准时传回计划编号。强制人工审批规则优先；可提供 purpose 说明本次目的。',{
     ...target,command:{type:'string',description:'在当前终端执行的完整命令，按原文传递。'},
     purpose:{type:'string',maxLength:1000,description:'可选。本次操作目的，用于独立风险评估；不要包含凭据或会话历史。'},
     planId:{...string,description:'可选。当前终端已批准命令组的编号，使用批准结果中的 planId。'},...waitFields
@@ -46,7 +46,7 @@ const shapes=[
   ['env_terminal_state','terminal_state','查看本对话本节点已打开的终端和任务，读取新增正文。查询不会新建连接，也不会发送按键。',{
     ...target,runId,cursor:{type:'integer',minimum:0,description:'上次结果的输出游标。'},...waitFields
   }],
-  ['env_interact','interact','向仍在运行的同一前台任务答复。数字或提示列出的简单选项可直接提交，自由文本由操作者核对一次。密码交给私密输入。答复后可等待下一条提示。',{
+  ['env_interact','interact','向仍在运行的同一前台任务答复。数字或提示列出的简单选项可直接提交，自由文本由操作者核对一次；免审批规则文件写入不限参数的 ALL 后不再逐条核对。密码交给私密输入。答复后可等待下一条提示。',{
     ...target,runId,inputToken:{...string,description:'本次状态返回的最新一次性输入凭据。'},
     text:{...string,description:'输入一行文字，默认不附加回车。'},enter:{type:'boolean',description:'随文字提交回车。'},
     key:{type:'string',enum:['Enter','Space','Backspace'],description:'单独按回车、空格或退格。与文字互斥。'},...waitFields
@@ -94,7 +94,9 @@ function bindProviders(ctx, service, bindings) {
         let active=true;
         const provider=scope.get(serviceName);
         if (typeof provider?.attachEnvironmentSink!=='function') throw new Error('Provider has no attachEnvironmentSink');
-        const sink=Object.freeze({sync(envelope,{preview=false}={}) {
+        // 能力对象带上它绑定的来源标识：同一个服务服务多条来源时，来源插件据此把批次投给
+        // 对应的接收器。否则它只能挨个试，而另一个来源更高的修订水位会先判成“来源修订过期”。
+        const sink=Object.freeze({source,sync(envelope,{preview=false}={}) {
           if (!active) throw new Error('Provider disconnected');
           return service.provider(source,envelope,{preview:preview===true});
         }});
@@ -244,7 +246,7 @@ export async function apply(ctx, config={}) {
           if(available('connect'))guidance.push('env_connect 接入或找回本对话中该节点和登录账号的共享终端。');
           if(available('run'))guidance.push(
             'env_run 在持久的交互终端执行。同一对话、节点和登录账号共用当前身份、目录及环境变量；人也可以在同一窗口改变它们。后续操作以返回的 session（终端状态）为准，effectiveUser 是当前账号，loginUser 是建立连接的账号。若 connectionState 为 rebuilt（连接已重建），原终端的账号切换、目录和变量已丢失，先核实新状态。',
-            '本对话已获准按配置免审时，可在一次 env_run 中按任务需要使用分号、换行、&&、||、| 或 |& 组合命令。每一项都须通过黑白名单并命中免审配置。含未命中项的临时命令按整行审批，完整脚本也可提交普通审批。后续命令需要依据本次输出才能确定时，先读取结果再调用。');
+            '本对话已获准按配置免审时，可在一次 env_run 中按任务需要使用分号、换行、&&、||、| 或 |& 组合命令。每一项都须通过黑白名单并命中免审配置；免审批规则文件中的 ALL 条目覆盖全部命令，此时整行按原文执行。含未命中项的临时命令按整行审批，完整脚本也可提交普通审批。后续命令需要依据本次输出才能确定时，先读取结果再调用。');
           if(available('terminal_state'))guidance.push('env_terminal_state 只读取已有终端。运行中或等待到期可按 runId 续看，带 cursor 读取增量。不要重新启动同一命令。');
           if(available('interact'))guidance.push('env_interact 用 runId 和最新 inputToken 回复该任务。text 默认不回车，提交一行需 enter=true。expect_end_str 指定下一条提示，timeout 单位是秒。possible_prompt 是提示线索，请根据实际输出决定回答还是继续等待。不要向密码或验证码提示发送普通文字。');
           if(available('approve_plan') && available('run'))guidance.push('若当前授权还未覆盖任务，且同一节点、同一账号有至少两条已经确定的命令，优先调用 env_approve_plan 一次提交它们，等待批准，再按原顺序逐条调用 env_run。每次都传回同一 planId（计划编号）和该条命令原文，按顺序执行。命令组在当前终端有效五分钟，每项只执行一次。需要管理员时，先在当前终端完成切换再申请命令组。只有接下来的步骤确实依赖本次输出时，才在拿到结果后申请新步骤。人工改变了前台输入或身份、命令报错、结果未知或计划失效时，停止使用该计划，核实当前状态后再决定后续步骤。审批被拒时勿拆成逐条审批以重试。');

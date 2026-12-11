@@ -148,3 +148,55 @@ test('migration invalidates legacy command scopes while preserving node rights a
   assert.equal(open().hasTaskScope('chat',ops,plusRoot),true);
   assert.equal(migrated.hasTaskScope('chat',ops,{...plusRoot,policyRevision:'b'.repeat(64)}),false);
 });
+
+test('per-session remembered command approvals persist, stay isolated, reject invalid choices and clear on revocation',t=>{
+  const {g,open}=setup(t);
+  g.restore('chat',ops);
+  const plainRun={kind:'run',command:'rm -rf /tmp/a',expectedUser:ops.user};
+  const plainReq=g.request('chat',ops,plainRun);
+  assert.throws(()=>g.decide(plainReq.id,true,ops,'owner',[],{rememberCommand:true}));
+  assert.equal(g.decide(plainReq.id,true,ops,'owner').status,'approved');
+  assert.equal(g.hasApprovedCommand('chat',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),false);
+
+  const rememberable={kind:'run',command:'rm -rf /tmp/a',expectedUser:ops.user,allowSessionRemember:true,scopeOffer:read};
+  const req=g.request('chat',ops,rememberable);
+  assert.throws(()=>g.decide(req.id,false,ops,'owner',[],{rememberCommand:true}));
+  assert.throws(()=>g.decide(req.id,true,ops,'owner',[],{rememberCommand:true,scope:read.kind,includeRoot:false}));
+  assert.equal(g.decide(req.id,true,ops,'owner',[],{rememberCommand:true}).status,'approved');
+  assert.equal(g.consume(req.id,'chat',ops,rememberable).allowed,true);
+
+  const reopened=open();
+  assert.equal(reopened.hasApprovedCommand('chat',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),true);
+  assert.equal(reopened.hasApprovedCommand('chat',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/b'}),false);
+  assert.equal(reopened.hasApprovedCommand('chat',ops,{effectiveUser:'root',command:'rm -rf /tmp/a'}),false);
+  assert.equal(reopened.hasApprovedCommand('other',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),false);
+  assert.equal(reopened.hasApprovedCommand('chat',second,{effectiveUser:second.user,command:'rm -rf /tmp/a'}),false);
+  assert.equal(reopened.hasApprovedCommand('chat',{...ops,signature:'rotated'},{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),false);
+  assert.equal(reopened.snapshot([ops,second]).grants.find(row=>row.identityId==='ops').approvedCommands,1);
+
+  reopened.revokeApprovedCommands('chat',ops,'owner');
+  assert.equal(g.hasApprovedCommand('chat',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),false);
+  assert.equal(g.check('chat',ops).status,'allowed');
+
+  const revokedReq=g.request('chat',ops,{kind:'run',command:'rm -rf /tmp/a',expectedUser:ops.user,allowSessionRemember:true});
+  g.decide(revokedReq.id,true,ops,'owner',[],{rememberCommand:true});
+  assert.equal(g.hasApprovedCommand('chat',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),true);
+  g.revoke('chat',ops);
+  g.restore('chat',ops);
+  assert.equal(g.hasApprovedCommand('chat',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),false);
+
+  g.setMode(ops.hostId,'all');
+  for(const retire of [
+    ()=>{g.setMode(ops.hostId,'ask');g.setMode(ops.hostId,'all');},
+    ()=>{g.setMode(ops.hostId,'deny');g.setMode(ops.hostId,'all');},
+    ()=>{g.invalidateIdentity(ops.hostId,ops.identityId);},
+    ()=>{g.forgetChat('other');g.registerChat('other');},
+    ()=>{g.invalidateRemovedHosts([ops.hostId]);g.setMode(ops.hostId,'all');},
+  ]){
+    const r=g.request('other',ops,{kind:'run',command:'rm -rf /tmp/a',expectedUser:ops.user,allowSessionRemember:true});
+    g.decide(r.id,true,ops,'owner',[],{rememberCommand:true});
+    assert.equal(g.hasApprovedCommand('other',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),true);
+    retire();
+    assert.equal(g.hasApprovedCommand('other',ops,{effectiveUser:ops.user,command:'rm -rf /tmp/a'}),false);
+  }
+});

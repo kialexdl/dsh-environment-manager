@@ -9,6 +9,7 @@ import {bindWorkspaceAdmin} from '../dsh/workspace-admin.js';
 import {EnvironmentService} from '../lib/service.mjs';
 import {startConsole} from '../lib/console-server.mjs';
 import {HostKeyConfirmations} from '../lib/host-keys.mjs';
+import {TextRun} from '../lib/text-run.mjs';
 
 class TestTransport {
   rows=[];
@@ -663,7 +664,7 @@ test('administrator file edits change the next run, including fallback for empty
   assert.deepEqual(prompts.map(d=>d.kind),['connect','run','run']);
   const granted = s.snapshot().audit.find(item=>item.event==='scope.granted');
   assert.equal(granted.details.policyRevision,s.snapshot().approvalExemptions.revision);
-  for(const [contents,status] of [['# 已清空\n','empty'],['ALL\n','invalid'],[null,'missing']]){
+  for(const [contents,status] of [['# 已清空\n','empty'],['all\n','invalid'],[null,'missing']]){
     if(contents===null)await unlink(initial.path);else await writeFile(initial.path,contents);
     assert.equal(s.snapshot().approvalExemptions.status,status);
     const before=prompts.length;
@@ -753,6 +754,273 @@ test('optional isolated risk assessment never creates a new command authorizatio
   assert(s.snapshot().audit.some(row=>row.event==='AI 命令风险评估'));
 });
 
+test('an ALL entry turns the exemption into full-scope AI approval while lists still decide',async t=>{
+  const s=await fixture(t,{initialExemptions:'ALL\n'}),target={hostId:'a',identityId:'ops'};
+  const sent=[],prompts=[],reviews=[];
+  let risk='low';
+  assert.equal(s.snapshot().approvalExemptions.all,true);
+  s.transport.runShared=async(id,command,{verify})=>{
+    verify();sent.push(command);
+    return {connectionId:id,reused:sent.length>1,stdout:command,exitCode:0};
+  };
+  const ctx={chatId:'all-commands',approve(d){
+    prompts.push(d);
+    // 首次连接授予「按配置免审」，之后只有模型判定高风险或无法核对时才需要人工确认。
+    return d.kind==='connect'?{allow:true,scope:'configured-commands',includeRoot:false}:false;
+  },reviewRisk(details){reviews.push(details);return {level:risk,reason:'测试风险评估'};}};
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],aiReviewEnabled:true}});
+  for(const command of ['pwd','ls -la /tmp','df -h | sort','/usr/bin/rm -rf /tmp/scratch']){
+    const response=await s.ai(ctx,'run',{...target,command,purpose:'例行巡检'});
+    assert.equal(response.result.stdout,command);
+  }
+  // 全部命令按原文执行，只有首次连接需要审批，每条命令都经过独立评估。
+  assert.deepEqual(sent,['pwd','ls -la /tmp','df -h | sort','/usr/bin/rm -rf /tmp/scratch']);
+  assert.deepEqual(prompts.map(d=>d.kind),['connect']);
+  assert.equal(reviews.length,4);
+  assert.equal(reviews[0].purpose,'例行巡检');
+  // 高风险仍然转人工，绝不因为写了 ALL 直接执行。
+  risk='high';
+  await assert.rejects(s.ai(ctx,'run',{...target,command:'systemctl restart app-a'}));
+  assert.equal(prompts.at(-1).kind,'run');
+  assert.equal(prompts.at(-1).riskReview.level,'high');
+  assert.equal(sent.length,4);
+  // 黑名单优先：整条免审也不能绕过。
+  risk='low';
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:['rm -rf'],aiReviewEnabled:true}});
+  await assert.rejects(s.ai(ctx,'run',{...target,command:'rm -rf /tmp/scratch'}),/黑名单/);
+  assert.equal(sent.length,4);
+  // 黑名单激活时，无法静态核对的行因无法确认安全而被保守拒绝。
+  await assert.rejects(s.ai(ctx,'run',{...target,command:'printf %s "$(id -u)"'}),/无法静态核对/);
+  assert.equal(sent.length,4);
+  // 清空黑名单后，不限参数的 ALL 覆盖该整行并照常走独立 AI 风险评估。
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],aiReviewEnabled:true}});
+  const dynamic=await s.ai(ctx,'run',{...target,command:'printf %s "$(id -u)"'});
+  assert.equal(dynamic.result.stdout,'printf %s "$(id -u)"');
+  assert.equal(sent.length,5);
+  assert.equal(reviews.length,6);
+  assert(s.snapshot().audit.some(row=>row.event==='AI 命令风险评估'));
+});
+test('an unrestricted ALL also covers redirections, heredocs and substitutions while lists still decide',async t=>{
+  const s=await fixture(t,{initialExemptions:'ALL\n'}),target={hostId:'a',identityId:'ops'},sent=[],prompts=[];
+  s.transport.runShared=async(id,command,{verify})=>{
+    verify();sent.push(command);
+    return {connectionId:id,reused:sent.length>1,stdout:command,exitCode:0};
+  };
+  const ctx={chatId:'unchecked',approve(d){
+    prompts.push(d);
+    return d.scopeOffer?{allow:true,scope:'configured-commands',includeRoot:false}:d.kind==='connect';
+  }};
+  await s.ai(ctx,'connect',target);
+  const heredoc="python3 - <<'PY'\nprint(1)\nPY";
+  for(const command of ['ls -la /tmp 2>/dev/null && df -h 2>&1 | head -3',heredoc,'ips=$(grep -o "[0-9.]*" /tmp/x); echo $ips']){
+    const response=await s.ai(ctx,'run',{...target,command});
+    assert.equal(response.result.stdout,command);
+  }
+  // 无法静态核对的整行同样免审，并按原文发送。
+  assert.deepEqual(sent,['ls -la /tmp 2>/dev/null && df -h 2>&1 | head -3',heredoc,'ips=$(grep -o "[0-9.]*" /tmp/x); echo $ips']);
+  assert.deepEqual(prompts.map(d=>d.kind),['connect']);
+  assert(s.snapshot().audit.some(row=>row.details?.uncheckedCommand===true));
+  // 黑名单仍然逐条核对：能静态核对的按前缀拦截，无法核对的整行保守拒绝。
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:['rm -rf'],requireApproval:[]}});
+  await assert.rejects(s.ai(ctx,'run',{...target,command:'ls /tmp 2>/dev/null && rm -rf /tmp/x'}),/黑名单/);
+  await assert.rejects(s.ai(ctx,'run',{...target,command:heredoc}),/无法静态核对/);
+  assert.equal(sent.length,3);
+  // 规则文件带排除条目时覆盖仍在；整行出现被排除的程序名就回到人工确认。
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:[]}});
+  await writeFile(s.snapshot().approvalExemptions.path,'ALL\n!/usr/bin/rm\n');
+  await s.ai(ctx,'run',{...target,command:'ls -la /tmp 2>/dev/null'});
+  assert.equal(prompts.at(-1).kind,'run');
+  assert.equal(sent.length,4);
+  await s.ai(ctx,'run',{...target,command:'echo ok 2>/dev/null'});
+  assert.equal(sent.length,5);
+  await assert.rejects(s.ai(ctx,'run',{...target,command:'ls /tmp 2>/dev/null && rm -rf /tmp/x'}));
+  assert.equal(prompts.at(-1).kind,'run');
+  assert.equal(sent.length,5);
+});
+test('an ALL entry skips free-text terminal replies only with task scope while enforcing AI review, root scope and forced approval',async t=>{
+  const s=await fixture(t,{initialExemptions:'ALL\n'}),sent=[];
+  const target=s.target('a','ops'),prompts=[],reviews=[];
+  let run,row;
+  const freshRun=(effectiveUser='operator')=>{
+    const owner={chatId:'reply-chat',workspaceId:undefined,hostId:'a',identityId:'ops',signature:target.signature,
+      command:"python3 - <<'PY'"};
+    run=new TextRun(owner);
+    run.started=true;run.inputPath='/tmp/fake-input';run.submitted();
+    run.output(Buffer.from('[root@host ~]# '));
+    row={id:'C1',state:'open',sharedShell:{identityEpoch:run.owner.identityEpoch=1,effectiveUser:run.owner.expectedUser=effectiveUser},
+      worker:{call:async()=>true},textRun:run};
+  };
+  freshRun();
+  s.transport.textTerminal=()=>row;
+  s.transport.publicRow=value=>({id:value.id,state:value.state});
+  s.transport.sendTextReply=async(_row,_run,_token,_answer,draft)=>{sent.push(draft);};
+  const reply=(text,ctx={})=>s.ai({chatId:'reply-chat',...ctx},'interact',
+    {hostId:'a',identityId:'ops',runId:run.id,inputToken:run.token,text,enter:true,timeout:0});
+
+  // 未授予本会话免审范围前，即使配置了 ALL，自由文本应答也必须人工确认。
+  await s.human('access.mode',{hostId:'a',mode:'all'});
+  await reply('id -un',{approve(d){prompts.push(d);return true;}});
+  assert.deepEqual(prompts.map(d=>d.kind),['terminal_reply']);
+  assert.deepEqual(sent,['id -un']);
+
+  // 授予按配置免审（不含 root）后，登录账号下的自由文本应答与裸回车直接免审。
+  prompts.length=0;sent.length=0;
+  await s.human('access.mode',{hostId:'a',mode:'ask'});
+  await s.ai({chatId:'reply-chat',approve:()=>({allow:true,scope:'configured-commands',includeRoot:false})},'connect',{hostId:'a',identityId:'ops'});
+  await reply('id -un; hostname');
+  assert.deepEqual(sent,['id -un; hostname']);
+  assert.deepEqual(prompts,[]);
+  assert(s.snapshot().audit.some(item=>item.event==='免审自由文本应答'));
+  await s.ai({chatId:'reply-chat'},'interact',
+    {hostId:'a',identityId:'ops',runId:run.id,inputToken:run.token,key:'Enter',timeout:0});
+  assert.deepEqual(sent,['id -un; hostname','']);
+
+  // 黑名单仍按应答文本拦截。
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:['chmod'],requireApproval:[]}});
+  await assert.rejects(reply('chmod 600 /tmp/x'),/黑名单/);
+  assert.equal(sent.length,2);
+
+  // 开启独立 AI 风险评估时（策略变更会停止旧任务的自动输入，此处模拟新任务）：高风险转人工，低风险免审。
+  let risk='high';
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:[],aiReviewEnabled:true}});
+  freshRun();
+  await reply('systemctl restart app',{approve(d){prompts.push(d);return true;},reviewRisk(d){reviews.push(d);return {level:risk,reason:'高风险'};}});
+  assert.equal(prompts.at(-1).kind,'terminal_reply');
+  assert.equal(prompts.at(-1).riskReview.level,'high');
+  risk='low';
+  const beforePrompts=prompts.length;
+  await reply('uptime',{approve(d){prompts.push(d);return true;},reviewRisk(d){reviews.push(d);return {level:risk,reason:'低风险'};}});
+  assert.equal(prompts.length,beforePrompts);
+  assert.equal(reviews.length,2);
+
+  // 强制人工审批规则与 forceAllApproval 均会强制拦截自由文本应答。
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:['reboot'],aiReviewEnabled:false}});
+  freshRun();
+  await reply('reboot',{approve(d){prompts.push(d);return true;}});
+  assert.equal(prompts.at(-1).kind,'terminal_reply');
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:[],forceAllApproval:true}});
+  freshRun();
+  await reply('hostname',{approve(d){prompts.push(d);return true;}});
+  assert.equal(prompts.at(-1).kind,'terminal_reply');
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:[],forceAllApproval:false}});
+  freshRun();
+
+  // 处于 root 身份但未勾选包含 root 时仍需人工确认。
+  freshRun('root');
+  const beforeRoot=prompts.length;
+  await reply('id -u',{approve(d){prompts.push(d);return true;}});
+  assert.equal(prompts.length,beforeRoot+1);
+  freshRun('operator');
+
+  // 规则文件没有 ALL 时，自由文本应答仍交给操作者确认一次。
+  await writeFile(s.snapshot().approvalExemptions.path,'/usr/bin/pwd ""\n');
+  const beforePlain=prompts.length;
+  await reply('id -un',{approve(d){prompts.push(d);return true;}});
+  assert.equal(prompts.length,beforePlain+1);
+  assert.equal(prompts.at(-1).kind,'terminal_reply');
+});
+
+test('ALL blacklist exclusions support Option A per-session command approval reuse while forced approval rules never reuse',async t=>{
+  const s=await fixture(t,{initialExemptions:'ALL\n!/usr/bin/rm\n!/usr/sbin/mkfs*\n'});
+  const target={hostId:'a',identityId:'ops'};
+  const sent=[],prompts=[],reviews=[];
+  let decision=()=>true;
+  s.transport.runShared=async(id,command,{verify})=>{
+    verify();
+    const row=s.transport.getShared(id);
+    sent.push({command,effectiveUser:row.effectiveUser});
+    return {connectionId:id,reused:sent.length>1,stdout:command,exitCode:0};
+  };
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:[],aiReviewEnabled:true}});
+  const ctx={
+    chatId:'reuse-chat',
+    approve(d){prompts.push(d);return decision(d);},
+    reviewRisk(d){reviews.push(d);return {level:'low',reason:'常规操作'};},
+  };
+
+  // 首次连接授予按配置免审（ALL 黑名单模式）。
+  decision=d=>d.kind==='connect'?{allow:true,scope:'configured-commands',includeRoot:false}:true;
+  await s.ai(ctx,'connect',target);
+  assert.equal(prompts[0].scopeOffer.openAll,true);
+
+  // 未被排除的命令直接走 AI 评估免审。
+  await s.ai(ctx,'run',{...target,command:'ls -la /tmp 2>/dev/null'});
+  assert.equal(prompts.length,1);
+  assert.equal(reviews.length,1);
+
+  // 被 !/usr/bin/rm 排除的命令首次调用弹窗且提供 allowSessionRemember；选择「仅允许本次」不会记住。
+  decision=()=>true;
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
+  assert.equal(prompts.length,2);
+  assert.equal(prompts.at(-1).allowSessionRemember,true);
+  assert.equal(reviews.length,2);
+
+  // 再次调用仍弹窗，本次选择「本会话允许此命令」（rememberCommand: true）。
+  decision=()=>({allow:true,rememberCommand:true});
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
+  assert.equal(prompts.length,3);
+  assert.equal(reviews.length,3);
+  assert.equal(s.snapshot().grants.find(g=>g.chatId==='reuse-chat'&&g.hostId==='a').approvedCommands,1);
+
+  // 同会话、同身份再次执行相同命令：直接复用人工审批结论（不再弹人工审批，也不重复 AI 评估）。
+  decision=()=>{throw new Error('should not prompt on reused command');};
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
+  assert.equal(prompts.length,3);
+  assert.equal(reviews.length,3);
+  assert(s.snapshot().audit.some(row=>row.details?.reusedApproval===true&&row.details?.action?.includes('rm -rf /tmp/a')));
+
+  // 通配符排除 !/usr/sbin/mkfs* 同样不支持免审，首次弹窗并支持记住。
+  decision=()=>({allow:true,rememberCommand:true});
+  await s.ai(ctx,'run',{...target,command:'mkfs.ext4 /dev/sdb'});
+  assert.equal(prompts.length,4);
+  assert.equal(prompts.at(-1).allowSessionRemember,true);
+  decision=()=>{throw new Error('should reuse mkfs');};
+  await s.ai(ctx,'run',{...target,command:'mkfs.ext4 /dev/sdb'});
+  assert.equal(prompts.length,4);
+
+  // 不同参数命令或不同 effectiveUser 不能复用旧结论。
+  decision=()=>true;
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/b'});
+  assert.equal(prompts.length,5);
+  s.transport.rows[0].effectiveUser='root';
+  await s.ai(ctx,'connect',target);
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
+  assert.equal(prompts.length,6);
+  s.transport.rows[0].effectiveUser='operator';
+  await s.ai(ctx,'connect',target);
+
+  // 撤销本会话已记命令后，之前记住的命令重新要求人工确认。
+  await s.human('access.revokeCommands',{chatId:'reuse-chat',hostId:'a',identityId:'ops'});
+  assert.equal(s.snapshot().grants.find(g=>g.chatId==='reuse-chat'&&g.hostId==='a').approvedCommands,0);
+  decision=()=>({allow:true,rememberCommand:true});
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
+  assert.equal(prompts.length,7);
+
+  // 命中强制人工审批规则时：绝不复用已记住的结论，且不提供 allowSessionRemember，并拒绝 rememberCommand。
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:['rm -rf'],aiReviewEnabled:true}});
+  decision=()=>true;
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
+  assert.equal(prompts.length,8);
+  assert.equal(prompts.at(-1).allowSessionRemember,undefined);
+  decision=d=>new Promise(resolve=>{
+    s.human('access.decide',{id:d.id,allow:true,rememberCommand:true}).then(
+      ()=>resolve(false),
+      async err=>{
+        assert.match(err.message,/不支持本会话允许此命令/);
+        await s.human('access.decide',{id:d.id,allow:false});
+        resolve(false);
+      }
+    );
+  });
+  await assert.rejects(s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'}),/拒绝|未获准/);
+
+  // 开启「全部命令强制人工审批」时同样绝不复用且不提供 allowSessionRemember。
+  await s.human('policy.set',{scope:'global',rule:{allowEnabled:false,deny:[],requireApproval:[],forceAllApproval:true}});
+  decision=()=>true;
+  await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
+  assert.equal(prompts.length,10);
+  assert.equal(prompts.at(-1).allowSessionRemember,undefined);
+});
 test('owner opt-in records first-use fingerprint for AI connections and retains node approval',async t=>{
   const s=await fixture(t),hostId='first-use',identityId='ops',target={hostId,identityId};
   await s.human('host.put',{host:{id:hostId,name:'首次连接',address:'192.0.2.41',

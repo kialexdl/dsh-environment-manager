@@ -44,15 +44,131 @@ test('sudoers omitted args allow a static argv, empty quoted spec requires zero,
   assert.ok(p.readCommand("inspect 'file*'"));
 });
 
-test('relative executable spelling and catch-all programs are rejected; path wildcard covers one component', () => {
+test('relative executable spelling and catch-all program paths are rejected; path wildcard covers one component', () => {
   const p = parseExemptions('/opt/*/bin/status-* "", /var/lib/collect-[!a-z] --v?');
   assert.ok(p.readCommand('/opt/v1/bin/status-db'));
   assert.ok(p.readCommand('/var/lib/collect-8 --v2'));
   for (const source of ['status-db','./status-db','/opt/v1/extra/bin/status-db','/opt/../bin/status-db',
-    '/opt//bin/status-db','/var/lib/collect-z --v2','/var/lib/collect-8 --v']) assert.equal(p.readCommand(source), null);
-  for (const text of ['ALL','/usr/bin/*','/usr/bin/[A-Z]*','/usr/bin/','/usr/bin/../bin/id', 'alice ALL=(ALL) /bin/id',
+    '/opt//bin/status-db','/var/lib/collect-z --v2','/var/lib/collect-8 --v']) assert.equal(p.readCommand(source), null, source);
+  for (const text of ['all','ALLx','/usr/bin/*','/usr/bin/[A-Z]*','/usr/bin/','/usr/bin/../bin/id', 'alice ALL=(ALL) /bin/id',
     '@include /tmp/all', '#includedir /tmp/x','Cmnd_Alias TOOLS = /bin/id','/bin/pwd,', '/bin/log --flag=value',
     '/bin/log ^ABC','/bin/log [a-', '/bin/log ^([a-z]){9999}$']) assert.throws(() => parseExemptions(text), /第 1 行/, text);
+});
+
+test('a whole-command ALL entry exempts every statically checked command and keeps the submitted line', () => {
+  const p = parseExemptions('ALL\n');
+  assert.equal(p.enabled, true);
+  assert.equal(p.all, true);
+  for (const command of ['pwd','ls -la /tmp','/usr/bin/rm -rf /tmp/x','pwd && df -h','df -h | sort','probe --unit one']) {
+    const plan = p.readCommand(command);
+    assert.ok(plan, command);
+    assert.equal(plan.whole, true);
+    assert.equal(plan.shellCommand, command);
+    assert.equal(plan.command, command);
+  }
+  assert.equal(p.readCommand('pwd && df -h').stages.length, 2);
+  // 参数部分仍然可用，例如只放开无参数调用。
+  const noArgs = parseExemptions('ALL ""\n');
+  assert.ok(noArgs.readCommand('ls'));
+  assert.equal(noArgs.readCommand('ls -la'), null);
+});
+
+test('negated ALL entries apply in config order and narrow a broad exemption', () => {
+  const p = parseExemptions('ALL\n!/usr/bin/rm\n!/bin/rm -rf\n');
+  assert.equal(p.readCommand('ls -la').whole, true);
+  assert.equal(p.readCommand('rm -rf /tmp/x'), null);
+  assert.equal(p.readCommand('/usr/bin/rm /tmp/x'), null);
+  assert.equal(parseExemptions('!ALL\n').enabled, false);
+  assert.equal(parseExemptions('!ALL\n').readCommand('pwd'), null);
+  const narrowed = parseExemptions('ALL, !ALL ""\n');
+  assert.ok(narrowed.readCommand('ls -la'));
+  assert.equal(narrowed.readCommand('ls'), null);
+  // 有路径条目时仍逐条匹配，未被收回的命令继续放行。
+  const mixed = parseExemptions('/usr/bin/pwd ""\nALL\n!ALL -rf *\n');
+  assert.ok(mixed.readCommand('pwd'));
+  assert.equal(mixed.readCommand('rm -rf /tmp'), null);
+  assert.ok(mixed.readCommand('rm /tmp'));
+});
+
+test('an unrestricted ALL also covers lines without a static reading', () => {
+  const p = parseExemptions('ALL\n');
+  assert.equal(p.openAll, true);
+  for (const command of ['ls -la /tmp 2>/dev/null', 'df -h 2>&1 | head -3',
+    "python3 - <<'PY'\nprint(1)\nPY", 'ips=$(grep -o "[0-9.]*" /tmp/x); echo $ips', 'echo hi > /tmp/a']) {
+    const plan = p.readCommand(command);
+    assert.ok(plan, command);
+    assert.equal(plan.unchecked, true);
+    assert.equal(plan.whole, true);
+    assert.equal(plan.stages, null);
+    assert.equal(plan.shellCommand, command);
+  }
+  assert.equal(parseExemptions('ALL *\n').openAll, true);
+  // 自由文本应答同样免审。
+  for (const reply of ['id -un; hostname', 'echo ROUND2-OK; id -un', 'exit']) {
+    assert.equal(p.coversOpaque(reply), true, reply);
+    assert.equal(p.coversReply(reply), true, reply);
+  }
+  // 菜单里的裸回车/空格没有文本，也随 ALL 免审。
+  assert.equal(p.coversReply(''), true);
+  assert.equal(p.coversOpaque(''), false);
+  for (const value of ['', '   ', undefined, null, 42]) assert.equal(p.coversOpaque(value), false);
+  assert.equal(p.coversReply(undefined), false);
+  assert.equal(p.readCommand(''), null);
+  assert.equal(p.readCommand('   '), null);
+  // 排除条目不再关闭整行覆盖，但被排除的程序名出现在整行或应答里时仍走人工确认。
+  const excluded = parseExemptions('ALL\n!/usr/bin/rm\n');
+  assert.equal(excluded.openAll, true);
+  assert.ok(excluded.readCommand('ls 2>/dev/null'));
+  assert.equal(excluded.readCommand('ls 2>/dev/null && rm -rf /tmp/x'), null);
+  assert.equal(excluded.coversOpaque('rm -rf /tmp/x'), false);
+  assert.equal(excluded.coversOpaque('id -un'), true);
+  // 参数受限的 ALL 无法判断整行是否命中。
+  for (const text of ['ALL ""\n', 'ALL ^.*$\n', 'ALL -rf *\n']) {
+    assert.equal(parseExemptions(text).openAll, false, text);
+    assert.equal(parseExemptions(text).readCommand('ls 2>/dev/null'), null, text);
+    assert.equal(parseExemptions(text).coversOpaque('id -un'), false, text);
+  }
+  // !ALL 收回整行覆盖，同时清空启用状态。
+  const disabledAll = parseExemptions('ALL\n!ALL\n');
+  assert.equal(disabledAll.enabled, false);
+  assert.equal(disabledAll.all, false);
+  assert.equal(disabledAll.openAll, false);
+  assert.equal(disabledAll.readCommand('ls 2>/dev/null'), null);
+  const reenabledAll = parseExemptions('!ALL\nALL\n');
+  assert.equal(reenabledAll.enabled, true);
+  assert.equal(reenabledAll.all, true);
+  assert.equal(reenabledAll.openAll, true);
+  // 只有路径条目时行为不变。
+  assert.equal(parseExemptions('/usr/bin/pwd ""\n').readCommand('pwd 2>/dev/null'), null);
+  for (const value of [undefined, null, 42, '']) assert.equal(p.readCommand(value), null);
+});
+
+test('ALL blacklist exclusions block wildcard basenames, wrappers, escaping and arg-scoped rules while keeping config order', () => {
+  const mkfs = parseExemptions('ALL\n!/usr/sbin/mkfs*\n');
+  assert.equal(mkfs.openAll, true);
+  assert.ok(mkfs.readCommand('ls -la /tmp 2>/dev/null'));
+  for (const cmd of ['mkfs.ext4 /dev/sda', '/usr/sbin/mkfs.xfs /dev/sdb', 'mkfs.ext4 /dev/sda 2>/dev/null',
+    'sudo mkfs.ext4 /dev/sda', "bash -c 'mkfs.xfs /dev/sdb'"]) {
+    assert.equal(mkfs.readCommand(cmd), null, cmd);
+  }
+
+  const rm = parseExemptions('ALL\n!/usr/bin/rm\n');
+  for (const cmd of ['sudo rm -rf /tmp/x', 'command rm -rf /tmp/x', 'env FOO=1 rm -rf /tmp/x',
+    String.raw`r\m -rf /tmp/x 2>/dev/null`, '"r"m -rf /tmp/x 2>/dev/null', String.raw`bash -c 'r\m -rf /tmp/x'`]) {
+    assert.equal(rm.readCommand(cmd), null, cmd);
+  }
+  assert.ok(rm.readCommand('echo "rm"'));
+  assert.ok(rm.readCommand('echo rm-safe 2>/dev/null'));
+
+  const scoped = parseExemptions('ALL\n!/usr/bin/systemctl restart *\n');
+  assert.ok(scoped.readCommand('systemctl status nginx 2>/dev/null'));
+  assert.equal(scoped.readCommand('systemctl restart nginx 2>/dev/null'), null);
+  assert.equal(scoped.readCommand('systemctl $ACT nginx 2>/dev/null'), null);
+
+  const reallowed = parseExemptions('!/usr/bin/rm\nALL\n');
+  assert.equal(reallowed.openAll, true);
+  assert.ok(reallowed.readCommand('rm -rf /tmp/x'));
+  assert.ok(reallowed.readCommand('rm -rf /tmp/x 2>/dev/null'));
 });
 
 test('named directory selectors support exact args or limited filename choices', () => {
