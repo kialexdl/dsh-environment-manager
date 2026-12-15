@@ -49,8 +49,20 @@ export class HumanAnswers {
         if (url.pathname !== ROUTE) return send(res,404,{error:'Not found'});
         if (req.method==='GET') {
           const chatId=url.searchParams.get('session');
-          const rows=chatId && gate.sessionAllowed(chatId)
-            ? [...this.rows.values()].filter(row=>row.chatId===chatId && row.current()).map(row=>({...row.details,chatId,challenge:row.challenge})) : [];
+          const id=url.searchParams.get('id');
+          const rows=[];
+          if(url.searchParams.get('view')==='pending'){
+            for(const row of this.rows.values()){
+              if(!gate.sessionAllowed(row.chatId) || !row.current())continue;
+              const {id,kind,expiresAt}=row.details;
+              rows.push({id,chatId:row.chatId,kind,expiresAt});
+            }
+          }else if(chatId && gate.sessionAllowed(chatId)){
+            const candidates=id?[this.rows.get(id)]:this.rows.values();
+            for(const row of candidates){
+              if(row?.chatId===chatId && row.current())rows.push({...row.details,chatId,challenge:row.challenge});
+            }
+          }
           return send(res,200,{requests:rows});
         }
         if (req.method!=='POST') return send(res,405,{error:'Method not allowed'});

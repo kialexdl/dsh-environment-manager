@@ -40,6 +40,18 @@ test('first use holds the exact operation, approval applies to one chat, host, l
   assert.equal(grants.check('unregistered',a).status,'denied');
 });
 
+test('the notice disappears at the recorded deadline or upon an earlier console decision',()=>{
+  const first=grants.request('one',a,info);
+  const second=grants.request('two',a,info);
+  assert.equal(first.expiresAt,grants.getRequest(first.id).expiresAt);
+  now=first.expiresAt-1;
+  assert.equal(grants.isRequestPending(first.id),true);
+  grants.decide(second.id,false,a);
+  assert.equal(grants.isRequestPending(second.id),false);
+  now=first.expiresAt;
+  assert.equal(grants.isRequestPending(first.id),false);
+});
+
 test('refusal settles only the current request; dismissal leaves it pending; cancellation disallows late approval',()=>{
   const id = grants.request('one',a,info).id;
   assert.equal(grants.snapshot([a]).pending[0].id,id);

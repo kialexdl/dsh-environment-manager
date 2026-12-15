@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir,userInfo} from 'node:os';
+import {spawnSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {EnvironmentService} from '../lib/service.mjs';
+import {SSHTransport} from '../lib/transport.mjs';
+import {localEndpoint} from './fixtures/loopback-shell.mjs';
+
+for(const backend of ['node','native']){
+  test(backend+' native commands use the shared terminal verbatim, no injected input or retries',{timeout:30000},async t=>{
+    if(process.platform!=='linux')return t.skip('Linux terminal');
+    if(backend==='native' && spawnSync('python3',['-B','-c','import ssh_native; assert ssh_native.init(0)==0'],{cwd:new URL('../lib/',import.meta.url)}).status!==0)return t.skip('no libssh2');
+    const home=await mkdtemp(join(tmpdir(),'dsh-native-'));
+    const endpoint=await localEndpoint(home,userInfo().username);
+    const transport=new SSHTransport({backend});
+    const service=new EnvironmentService({directory:join(home,'store'),transport});
+    t.after(async()=>{await service.close();await endpoint.close();await rm(home,{recursive:true,force:true});});
+    await service.human('host.put',{host:{...endpoint.host,id:'host',name:'local'}});
+    await service.human('access.mode',{hostId:'host',mode:'all'});
+    const target={hostId:'host',identityId:'login'};
+    const call=(op,args={})=>service.ai({chatId:'chat',approve:()=>true},op,{...target,...args}).then(x=>x.result);
+    const run=(command,opts)=>call('run',{command,timeout:3,...opts});
+    await assert.rejects(run('false',{mode:'unknown'}),/mode/);
+    assert.equal(endpoint.events.logins,0);
+    const connected=await call('connect');
+    const row=transport.textTerminal('chat','host','login');
+    const write=row.worker.call.bind(row.worker);
+    let opens=0,denyOpen=false;
+    const lines=[];
+    row.worker.call=(op,args,...rest)=>{
+      if(op==='run.input' && args.action==='open'){
+        opens++;
+        if(denyOpen)return Promise.resolve(null);
+      }
+      if(op==='input'){
+        const line=Buffer.from(args.data,'base64').toString();
+        if(line!=='\x1b[137;9~')lines.push(line);
+      }
+      return write(op,args,...rest);
+    };
+    const native="export SAMPLE='a b'; cd /tmp && printf '%s\\n' \"$SAMPLE\"";
+    const first=await run(native);
+    assert.equal(first.mode,'native');
+    assert.deepEqual(lines,[native+'\r']);
+    assert.equal(first.stdout.trim(),'a b');
+    assert.equal(first.output.trim(),'a b');
+    assert.equal(first.cwd,'/tmp');
+    const script="python3 - <<'PY'\nimport os\nprint(os.environ['SAMPLE'])\nprint(os.getcwd())\nPY";
+    const multi=await run(script);
+    assert.equal(lines.at(-1),'\x1b[200~'+script+'\x1b[201~\r');
+    assert.equal(multi.stdout.trim(),'a b\n/tmp');
+    assert.equal((await run('echo first\necho second')).stdout.trim(),'first\nsecond');
+    assert.equal((await run('false')).exitCode,1);
+    assert.equal((await run("printf '%s' \"!!\"")).stdout.trim(),'!!');
+    assert.equal(opens,0);
+    await run("bind 'set enable-bracketed-paste off'");
+    const n=lines.length;
+    await assert.rejects(run(script),/未发送多行/);
+    assert.equal(lines.length,n);
+    await run("bind 'set enable-bracketed-paste on'");
+    const task=await run("echo once >> \"$HOME/starts\"; read -r -p 'Choice: ' choice",{expect_end_str:'Choice: '});
+    assert.equal(task.reason,'expected_text');
+    assert.equal(task.canInput,false);
+    assert.equal(task.inputToken,undefined);
+    assert.equal(task.activity,'possible_input');
+    const state=await call('terminal_state',{runId:task.runId});
+    assert.equal(state.inputToken,undefined);
+    assert.equal(state.canInput,false);
+    await assert.rejects(call('interact',{runId:task.runId,inputToken:'stale',text:'1',enter:true}),/原生任务/);
+    const view=await service.human('terminal.attachManaged',{connectionId:connected.id});
+    const inspect=await service.human('terminal.read',{id:view.id});
+    assert.equal(inspect.task.mode,'native');
+    assert.equal(inspect.task.canInput,false);
+    await service.human('terminal.input',{id:view.id,data:Buffer.from('manual\r').toString('base64')});
+    for(let n=0;n<150 && row.sharedShell.state!=='ready';n++)await delay(20);
+    assert.equal((await run('echo "$choice"')).stdout.trim(),'manual');
+    assert.equal(await readFile(join(home,'starts'),'utf8'),'once\n');
+    assert.equal(opens,0);
+    const nested=await run('/bin/bash --norc -i',{timeout:0.4});
+    assert.equal(nested.status,'running');
+    const shell=await call('terminal_state',{runId:nested.runId});
+    assert.equal(shell.foregroundShell?.user,userInfo().username,JSON.stringify(shell));
+    assert.equal(shell.foregroundShell.ready,false);
+    assert.equal(shell.canInput,false);
+    await service.human('terminal.input',{id:view.id,data:Buffer.from('exit\r').toString('base64')});
+    for(let n=0;n<150 && row.sharedShell.state!=='ready';n++)await delay(20);
+    assert.equal(row.sharedShell.state,'ready');
+    const slow=await run('sleep 0.4; echo finished',{timeout:0});
+    assert.equal(slow.reason,'timeout');
+    const done=await call('terminal_state',{runId:slow.runId,timeout:3,expect_end_str:'not present'});
+    assert.equal(done.status,'completed');
+    assert.match(done.output,/finished/);
+    assert.equal(done.commandExited,true);
+    const isolated=await run('echo separate',{mode:'isolated'});
+    assert.equal(isolated.mode,'isolated');
+    assert.match(lines.at(-1),/SSH_TTY=.*builtin eval/);
+    assert.equal(opens,1);
+    denyOpen=true;
+    const sent=lines.length;
+    await assert.rejects(run('echo not-sent',{mode:'isolated'}),/未发送/);
+    assert.equal(lines.length,sent);
+    assert.equal((await run('pwd')).stdout.trim(),'/tmp');
+    assert.equal(opens,2);
+  });
+}

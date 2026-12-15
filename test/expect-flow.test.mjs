@@ -145,6 +145,7 @@ test('the approved persistent root switch delivers one secret with the owner vie
     if(op==='input'){
       const line=Buffer.from(body.data,'base64').toString();
       if(line==='\x1b[137;9~')queueMicrotask(()=>frame('check;1'));
+      else if(line.includes('TMOUT=0'))queueMicrotask(()=>prompt(true));
       else if(line==='exit\r')queueMicrotask(()=>prompt(false));
     }
     return result;
@@ -153,10 +154,65 @@ test('the approved persistent root switch delivers one secret with the owner vie
   const reply=await s.ai({chatId:row.chatId,approve:d=>{approvals.push(d);return true;}},'switch_root',dest);
   assert.equal(reply.user,'root');
   assert.equal(reply.result.effectiveUid,0);
+  assert.equal(reply.result.tmoutDisabled,true);
   assert.equal(approvals.length,1);
   assert.equal(approvals[0].kind,'elevate');
   assert.equal(writes.filter(r=>r.op==='switch.password').length,1);
   assert.equal(writes.find(r=>r.op==='switch.password').password,rootLogin.password);
   assert.equal(tx.humans.size,0);
   assert.doesNotMatch(JSON.stringify([s.snapshot(),approvals,reply]),/login-secret|target-secret/);
+});
+
+test('root to appuser verifies the new shell, uses no isolated keyboard, and refuses a mismatched identity',async t=>{
+  const {s,id,dest,tx}=await fixture(t);
+  await s.human('access.mode',{hostId:dest.hostId,mode:'all'});
+  const row=tx.humans.get(id),shell=row.sharedShell;
+  tx.humans.delete(id);
+  row.chatId='guest';tx.ai.set(JSON.stringify([row.chatId,dest.hostId,dest.identityId]),row);shell.ordinary=false;
+  const frame=v=>shell.consume(Buffer.concat([shell.prefix,Buffer.from(v+'\x07')]));
+  function prompt(user,uid,pid){
+    frame('0;'+uid+';'+Buffer.from(user).toString('base64')+';L3RtcA==;'+pid);
+    frame('readline');
+  }
+  prompt('root',0,1807);
+  tx.sharedTerminal=async(_target,_chat,verify)=>{verify();return tx.publicRow(row);};
+  let reject=false,opened=0;
+  const sent=[];
+  row.worker.call=async(op,body)=>{
+    if(op==='switch.identity')return body.shellPid===1807?{effectiveUser:'root',effectiveUid:0}:
+      {effectiveUser:reject?'wrong':'appuser',effectiveUid:1050};
+    if(op==='run.input'){opened++;return '/dev/pts/3';}
+    if(op!=='input')return {};
+    const line=Buffer.from(body.data,'base64').toString();
+    if(line==='\x1b[137;9~'){queueMicrotask(()=>frame('check;2'));return {};}
+    sent.push(line);
+    queueMicrotask(()=>{
+      frame('text;'+row.textRun.id);
+      if(line.includes('su -s'))prompt('appuser',1050,1908);
+      else if(line==='exit\r')prompt('root',0,1807);
+      else {shell.consume(Buffer.from('node1\r\n'));prompt('appuser',1050,1908);}
+    });
+    return {};
+  };
+  const requests=[];
+  const run=command=>s.ai({chatId:row.chatId,approve:r=>{requests.push(r);return true;}},'run',{...dest,command,timeout:2});
+  const cmd='export TMOUT=0; cd /opt/cloud/service/example-tools/src/ && su -s /bin/bash appuser';
+  const first=await run(cmd);
+  assert.equal(first.result.shellReady,true);
+  assert.equal(first.session.effectiveUser,'appuser');
+  assert.equal(requests[0].command,cmd);
+  assert.equal(opened,0);
+  assert.doesNotMatch(sent[0],/SSH_TTY=|\/dev\/pts\/3/);
+  const script="python - <<'PY'\nfor host in ['node1']:\n    print(host)\nPY";
+  assert.equal((await run(script)).result.stdout.trim(),'node1');
+  assert.equal(requests[1].expectedUser,'appuser');
+  assert.equal(requests[1].command,script);
+  assert.equal(opened,0);
+  assert.equal((await run('exit')).session.effectiveUser,'root');
+  reject=true;
+  const denied=await run(cmd);
+  assert.equal(denied.result.status,'unknown');
+  assert.equal(denied.session.effectiveUser,null);
+  await assert.rejects(run('pwd'),/身份|核实/);
+  assert.equal(sent.length,4);
 });

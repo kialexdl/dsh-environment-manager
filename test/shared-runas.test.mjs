@@ -1,3 +1,4 @@
+import {spawnSync} from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -47,7 +48,12 @@ test('a configured switch is literal in the same terminal; turn-level approval n
   const elevated=await s.ai(ctx,'switch_root',target);
   const again=await s.ai(ctx,'switch_root',target);
   assert.equal(again.result.alreadyRoot,true);
-  assert.deepEqual(tx.steps,[{id:'one',command:'sudo su'}]);assert.equal(elevated.user,'root');
+  assert.equal(tx.steps.length,2);
+  assert.deepEqual(tx.steps[0],{id:'one',command:'sudo su'});
+  assert.equal(tx.steps[1].id,'one');
+  assert.match(tx.steps[1].command,/TMOUT=0/);
+  assert.equal(elevated.result.tmoutDisabled,true);
+  assert.equal(elevated.user,'root');
   const next=await s.ai(ctx,'run',{...target,command:'pwd'});
   assert.equal(next.user,'root');assert.equal(approvals[1].expectedUser,'root');
   assert.deepEqual(approvals.map(p=>p.kind),['elevate','run']);
@@ -62,4 +68,34 @@ test('obsolete runAs and elevate arguments cannot execute a command under the wr
   }
   await assert.rejects(service.ai(ctx,'elevate',target),/env_switch_root/);
   assert.deepEqual(transport.steps,[]);
+});
+
+test('new root shell resets idle timeout only in that shell and reports readonly policy',
+  {skip:spawnSync('bash',['--version']).status!==0},async t=>{
+    for(const locked of [false,true]){
+      const {service,transport}=await fixture(t);
+      const run=transport.runShared.bind(transport);
+      transport.runShared=(id,command,options)=>{
+        const result=run(id,command,options);
+        const child=spawnSync('bash',['--noprofile','--norc','-c',
+          'TMOUT=45; ( '+(locked?'readonly TMOUT; ':'')+command+
+          '; printf "%s %s " "$?" "$TMOUT" ); printf "%s" "$TMOUT"'],{encoding:'utf8'});
+        result.stdout=child.stdout;
+        result.exitCode=Number(child.stdout.split(' ')[0]);
+        transport.proof=child.stdout;
+        return result;
+      };
+      const answer=await service.ai({chatId:'test',approve:()=>true},'switch_root',target);
+      assert.equal(transport.proof,locked?'1 45 45':'0 0 45');
+      assert.equal(answer.result.tmoutDisabled,!locked);
+      if(locked)assert.match(answer.result.warning,/只读/);
+      assert.equal(answer.user,'root');
+    }
+  });
+
+test('no timeout command when the verified foreground identity is not root',async t=>{
+  const {service,transport}=await fixture(t);
+  transport.elevationResult=()=>({effectiveUid:1001,effectiveUser:'operator'});
+  await assert.rejects(service.ai({chatId:'test',approve:()=>true},'switch_root',target),/无法确认/);
+  assert.deepEqual(transport.steps,[{id:'one',command:'sudo su'}]);
 });

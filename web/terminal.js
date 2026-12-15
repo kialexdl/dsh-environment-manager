@@ -102,6 +102,10 @@ export async function mountTerminal(container, api, options = {}) {
   const key = 'dsh-env-terminal-layout:' + (options.storageKey || location.pathname);
   const old = restored(key);
   let inspectorOpen = old.inspector !== false;
+  let catalogOpen = old.catalog !== false;
+  // Narrow drawers are transient and never overwrite the wide layout.
+  let compact = false;
+  let drawer = null;
   const terminals = new Map();
 
   document.documentElement.addEventListener('dsh-console-theme', () => {
@@ -124,15 +128,20 @@ export async function mountTerminal(container, api, options = {}) {
   const tabs = el('div', 'et-tabs');
   const tabActions = el('div', 'et-tab-actions');
   const activeConnsBtn = btn('活动连接', () => openConnectionsPicker());
-  const inspectorBtn = btn('检查器', () => {
-    inspectorOpen = !inspectorOpen;
+  function togglePanel(panel) {
+    if (compact) drawer = drawer === panel ? null : panel;
+    else if (panel === 'catalog') catalogOpen = !catalogOpen;
+    else inspectorOpen = !inspectorOpen;
     renderInspector();
     persist();
     scheduleFit();
-  });
+  }
+  const catalogBtn = btn('主机目录', () => togglePanel('catalog'));
+  catalogHead.append(setAttr(btn('×', () => togglePanel('catalog')), 'aria-label', '收起主机目录'));
+  const inspectorBtn = btn('检查器', () => togglePanel('inspector'));
   const newButton = btn('新建终端', () => chooseHost(), 'et-primary');
   tabActions.append(activeConnsBtn, inspectorBtn, newButton);
-  tabbar.append(tabs, tabActions);
+  tabbar.append(catalogBtn, tabs, tabActions);
 
   const bar = el('div', 'et-bar');
   const desk = el('div', 'et-desk');
@@ -215,6 +224,7 @@ export async function mountTerminal(container, api, options = {}) {
         visible: visible.map(savedId),
         split,
         shared,
+        catalog: catalogOpen,
         inspector: inspectorOpen
       }));
     } catch { /* ignore */ }
@@ -441,13 +451,16 @@ export async function mountTerminal(container, api, options = {}) {
 
   // ---------- Right Session Inspector ----------
   function renderInspector() {
-    inspector.hidden = !inspectorOpen;
-    inspectorBtn.setAttribute('aria-pressed', String(inspectorOpen));
+    aside.hidden = compact ? drawer !== 'catalog' : !catalogOpen;
+    inspector.hidden = compact ? drawer !== 'inspector' : !inspectorOpen;
+    for (const [button, panel, label] of [[catalogBtn, aside, '主机目录'], [inspectorBtn, inspector, '会话检查器']]) {
+      button.setAttribute('aria-expanded', String(!panel.hidden));
+      button.title = (panel.hidden ? '展开' : '收起') + label;
+    }
     inspector.replaceChildren();
-    if (!inspectorOpen) return;
-
+    if (inspector.hidden) return;
     const head = el('div', 'et-insp-head');
-    head.append(el('h3', '', '会话检查器'), setAttr(btn('×', () => { inspectorOpen = false; renderInspector(); persist(); scheduleFit(); }), 'aria-label', '收起会话检查器'));
+    head.append(el('h3', '', '会话检查器'), setAttr(btn('×', () => togglePanel('inspector')), 'aria-label', '收起会话检查器'));
     inspector.append(head);
 
     const v = activeView();
@@ -490,6 +503,24 @@ export async function mountTerminal(container, api, options = {}) {
       ['切换配置', h?.elevation ? (h.elevation.command || ('su - ' + h.elevation.user)) : '未配置']
     ]));
     inspector.append(secId);
+    if (isShared) {
+      const sec = el('div','et-insp-section');
+      const task = s.task;
+      const modes = {native:'原生',isolated:'隔离交互','managed-user':'受管账号切换','policy-native':'按规则固定程序路径','policy-isolated':'固定程序路径 · 隔离交互'};
+      const activity = {running:'运行中',possible_input:'疑似等待输入',authentication_prompt:'疑似认证提示',human_control:'人工接管',shell_changed:'已切换账号',completed:'已结束',unknown:'结果待核对'};
+      sec.append(el('div','et-insp-label','命令执行'),kv([
+        ['工作目录', s.cwd || '—'],
+        ['终端状态', ({ready:'可执行命令',busy:'前台占用',private:'私密输入',editing:'人工输入',closed:'已断开'})[s.terminalState] || '待核验'],
+        ...(task ? [['最近任务',activity[task.activity] || '待核对'],['执行方式',modes[task.dispatch] || '—'],
+          ['自动应答',task.canInput?'可申请应答':'不可用']] : [])
+      ]));
+      if (task?.command) {
+        const details = el('details');
+        details.append(el('summary','','查看提交的命令'),el('pre','et-original-command',task.command));
+        sec.append(details);
+      }
+      inspector.append(sec);
+    }
 
     if (isShared) {
       const grant = (snap.grants || []).find(g => g.hostId === s.hostId && (g.chatId || g.chat) === s.chatId && g.identityId === s.identityId);
@@ -888,6 +919,10 @@ export async function mountTerminal(container, api, options = {}) {
       if (r.data) await new Promise(resolve => v.term.write(bytes(r.data), resolve));
       if (!v.elevationBusy && elevationEpoch === v.elevationEpoch) {
         const prevEff = v.s.effectiveUser;
+        const changed = v.s.terminalState!==r.terminalState || v.s.cwd!==r.cwd ||
+          JSON.stringify(v.s.task)!==JSON.stringify(r.task);
+        v.s.cwd=r.cwd;
+        v.s.task=r.task;
         if (Object.hasOwn(r, 'elevation')) v.elevation = r.elevation;
         if (Object.hasOwn(r, 'effectiveUser')) v.s.effectiveUser = r.effectiveUser;
         v.s.awaitingInitialPrompt = r.awaitingInitialPrompt === true;
@@ -897,7 +932,7 @@ export async function mountTerminal(container, api, options = {}) {
         else if (v.elevation.ticket) v.ownedTicket = v.elevation.ticket;
         if (activeView() === v) {
           renderElevation();
-          if (prevEff !== v.s.effectiveUser) renderInspector();
+          if (changed || prevEff !== v.s.effectiveUser) { updateCaption(v); renderInspector(); }
         }
       }
       v.cursor = next;
@@ -1382,7 +1417,17 @@ export async function mountTerminal(container, api, options = {}) {
     root.remove();
   }
 
-  const observer = new ResizeObserver(scheduleFit);
+  function updateWidth() {
+    const narrow = root.clientWidth <= 820;
+    if (compact === narrow) return;
+    compact = narrow;
+    drawer = null;
+    cols.classList.toggle('et-compact', narrow);
+    renderInspector();
+  }
+  updateWidth();
+  const observer = new ResizeObserver(() => { updateWidth(); scheduleFit(); });
+  observer.observe(root);
   observer.observe(desk);
   options.signal?.addEventListener('abort', teardown, { once: true });
   if (options.signal?.aborted) { teardown(); return teardown; }

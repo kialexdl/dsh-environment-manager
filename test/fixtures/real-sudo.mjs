@@ -63,6 +63,7 @@ async function sharedAdmin(service,tag,secret,chatId) {
   assert.equal(changed.session.effectiveUser,'root');
   assert.equal(changed.session.connectionId,id);
   assert.equal(changed.result.effectiveUid,0);
+  assert.equal(changed.result.tmoutDisabled,true);
   for(const cmd of ['id -u','whoami']){
     const {result,session}=await run(cmd);
     assert.equal(result.exitCode,0);

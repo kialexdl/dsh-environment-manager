@@ -100,7 +100,7 @@ test('the browser composer attests only an explicit submit on the session that o
   const card={querySelector:()=>editor};
   editor.closest=s=>s==='[data-composer-card]'?card:null;
   const win={location:new URL(root),__ModuleLoader__:{load:x=>entry=x}};
-  const react={Fragment:Symbol(),createElement:()=>null,useEffect:f=>effects.push(f),
+  const react={Fragment:Symbol(),createElement:()=>null,useSyncExternalStore:(_,read)=>read(),useEffect:f=>effects.push(f),
     useState:x=>[x,()=>{}]};
   const fetch=async(_,opts)=>{
     if(opts.method==='POST')posts.push(JSON.parse(opts.body));

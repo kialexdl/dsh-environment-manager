@@ -321,9 +321,21 @@ test('one owner decision covers the node, its configured operations and optional
   };
   tx.elevationResult=()=>({effectiveUid:0,effectiveUser:'root'});
   tx.verifyRootReady=()=>true;
+  const setupCalls=[];
+  const run=tx.runShared.bind(tx);
+  tx.runShared=(id,command,options)=>{
+    setupCalls.push({id,command,options});
+    return run(id,command,options);
+  };
   const elevated=await s.ai(ctx,'switch_root',target);
+  assert.equal(elevated.result.tmoutDisabled,true);
+  assert.equal(setupCalls[0].id,first.session.connectionId);
+  assert.equal(setupCalls[0].options.expectedUser,'root');
+  assert.equal(setupCalls[0].options.identityEpoch,2);
+  assert.match(setupCalls[0].command,/TMOUT=0/);
   assert.equal(elevated.user,'root');
   assert.equal((await s.ai(ctx,'switch_root',target)).result.alreadyRoot,true);
+  assert.equal(setupCalls.length,1);
   await s.ai(ctx,'run',{...target,command:'id -u'});
   assert.deepEqual(prompts.map(p=>p.kind),['connect']);
   assert.equal(prompts[0].scopeOffer.rootCommand,'sudo su');
@@ -842,7 +854,7 @@ test('an ALL entry skips free-text terminal replies only with task scope while e
   const target=s.target('a','ops'),prompts=[],reviews=[];
   let run,row;
   const freshRun=(effectiveUser='operator')=>{
-    const owner={chatId:'reply-chat',workspaceId:undefined,hostId:'a',identityId:'ops',signature:target.signature,
+    const owner={mode:'isolated',chatId:'reply-chat',workspaceId:undefined,hostId:'a',identityId:'ops',signature:target.signature,
       command:"python3 - <<'PY'"};
     run=new TextRun(owner);
     run.started=true;run.inputPath='/tmp/fake-input';run.submitted();

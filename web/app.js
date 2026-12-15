@@ -59,6 +59,7 @@ export async function mountApp(container, api) {
     '<div class="de-shell">' +
       '<header class="de-topbar">' +
         '<div class="de-crumb">' +
+          '<button type="button" class="de-icon-btn" data-toggle-nav hidden><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M7 3v14"/></svg></button>' +
           '<span class="de-crumb-root">环境管理</span>' +
           '<span class="de-crumb-sep de-crumb-root" aria-hidden="true">/</span>' +
           '<span class="de-crumb-current" data-crumb>环境资产</span>' +
@@ -83,6 +84,23 @@ export async function mountApp(container, api) {
 
   const main = root.querySelector('main');
   const dlg = root.querySelector('dialog.de-dialog');
+  const rail = root.querySelector('.de-rail');
+  const navToggle = root.querySelector('[data-toggle-nav]');
+  const navKey = 'dsh-env-nav-hidden:' + location.pathname;
+  let navHidden = false;
+  try { navHidden = sessionStorage.getItem(navKey) === 'true'; } catch {}
+  function updateNavigation(route) {
+    navToggle.hidden = route !== 'terminal';
+    rail.hidden = route === 'terminal' && navHidden;
+    navToggle.title = rail.hidden ? '展开导航栏' : '收起导航栏';
+    navToggle.setAttribute('aria-label', navToggle.title);
+    navToggle.setAttribute('aria-expanded', String(!rail.hidden));
+  }
+  navToggle.onclick = () => {
+    navHidden = !navHidden;
+    updateNavigation(active);
+    try { sessionStorage.setItem(navKey, String(navHidden)); } catch {}
+  };
   const crumb = root.querySelector('[data-crumb]');
   const scopeSelect = root.querySelector('[data-scope]');
   const themeBtn = root.querySelector('[data-theme-toggle]');
@@ -217,6 +235,7 @@ export async function mountApp(container, api) {
     closeDialog();
     shutdownTerminal();
     active = route;
+    updateNavigation(route);
     crumb.textContent = PAGE_LABELS[route] || route;
 
     root.querySelectorAll('[data-go]').forEach(b => {
@@ -320,7 +339,15 @@ export async function mountApp(container, api) {
   const verifyHost = params.get('verifyHost');
   const initialHostId = params.get('hostId');
   const initialIdentityId = params.get('identityId');
-  if (verifyHost) await go('assets', { verifyHost });
+  const wantsPending=()=>['#pending-approvals','#pending-approvals-open'].includes(location.hash);
+  const openPending=()=>{
+    if(scope)setScope('');
+    return go('access');
+  };
+  const onHashChange=()=>{if(wantsPending())openPending();};
+  window.addEventListener('hashchange',onHashChange);
+  if (wantsPending()) await openPending();
+  else if (verifyHost) await go('assets', { verifyHost });
   else if (initialHostId) await go('terminal', { initialHostId, initialIdentityId });
   else await go('assets');
 
@@ -348,6 +375,7 @@ export async function mountApp(container, api) {
     closeDialog();
     palette.destroy();
     window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('hashchange',onHashChange);
     document.documentElement.removeEventListener('dsh-console-theme', onThemeEvent);
     root.remove();
   };

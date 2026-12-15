@@ -157,11 +157,12 @@ test('native host binds providers to scoped capabilities, rejects stale tool con
     assert.equal(definitions.has('env_elevate'),false);
     const run=definitions.get('env_run').tool;
     assert.deepEqual(run.parameters.required,['hostId','identityId','command']);
-    assert.deepEqual(Object.keys(run.parameters.properties),[...run.parameters.required,'purpose','planId','timeout','expect_end_str']);
+    assert.deepEqual(Object.keys(run.parameters.properties),[...run.parameters.required,'mode','purpose','planId','timeout','expect_end_str']);
     const plan=definitions.get('env_approve_plan').tool;
     assert.deepEqual(plan.parameters.required,['hostId','identityId','commands']);
     assert.deepEqual([plan.parameters.properties.commands.minItems,plan.parameters.properties.commands.maxItems],[2,12]);
     assert.equal(run.parameters.additionalProperties,false);
+    assert.deepEqual(run.parameters.properties.mode.enum,['native','isolated']);
     assert.equal(existsSync(join(dir,'workspace-binding.json')),false,'a background sweep is not an operator workspace selection');
     assert.ok(routes.has('/dsh-environment-manager/console/'));
     assert.ok(routes.has('/dsh-environment-manager/browser'));
@@ -261,4 +262,68 @@ test('native host binds providers to scoped capabilities, rejects stale tool con
   assert.equal(routes.size,0);
   assert.equal(detached,true);
   assert.throws(()=>sink.sync({}),/disconnected/);
+});
+
+test('0.3 registry keeps tools scoped and guidance pinned to the live step',async t=>{
+  const {apply}=await import('../dsh/host.js');
+  const dir=mkdtempSync(join(tmpdir(),'env-dsh-030-'));
+  const agent={id:'source',session:{id:'source'}};
+  const other={id:'other',session:{id:'other'}};
+  const registry={list:()=>[{id:'workspace',path:dir,sessionIds:['source']}],archivedSessionIds:[]};
+  const cleanups=[];
+  let source,hint,replacement;
+  const ctx={
+    agents:{get:id=>id===agent.id?agent:other},
+    workspaceRegistry:registry,
+    tools:{
+      include(view){source=view;},
+      get(name,scope){return replacement??source.get(name,scope);},
+      setHosts(){}
+    },
+    systemPrompt:{section(section){hint=section.text;}},
+    inject(keys,run){if(keys.every(k=>this[k]))run(this);},
+    on(){},provide(name,value){this[name]=value;},
+    effect(create){cleanups.push(create());}
+  };
+  t.after(async()=>{
+    for(const cleanup of cleanups.reverse())await cleanup?.();
+    rmSync(dir,{recursive:true,force:true});
+  });
+  await apply(ctx,{dataDir:dir,consolePort:0});
+  assert.equal(source.getAll().length,13);
+  assert.equal(source.getAll(agent).length,13);
+  assert.deepEqual(source.getAll(other),[]);
+  assert.equal(source.get('env_run',other),undefined);
+  assert.equal(source.get('env_run',agent).host,'explicit');
+  const inventory=source.get('env_inventory',agent);
+  assert.equal(inventory.host,'independent');
+  const toolStep={agent,declares:definition=>definition===inventory};
+  const context={scope:agent,agent,toolStep};
+  assert.match(hint(context),/env_inventory/);
+  assert.doesNotMatch(hint(context),/env_run|env_connect/);
+  assert.equal(hint({...context,toolStep:{...toolStep,agent:other}}),'');
+  replacement={...inventory};
+  assert.equal(hint(context),'');
+  replacement=undefined;
+  registry.archivedSessionIds.push(agent.id);
+  assert.deepEqual(source.getAll(agent),[]);
+  assert.equal(hint(context),'');
+  await assert.rejects(inventory.execute({},{agent}),/工作区/);
+});
+
+test('nested tool calls preserve the parent and the exact step across DSH releases',async()=>{
+  const {nestedToolContext,resolveEnvironmentTool}=await import('../dsh/tool-access.js');
+  const token=Symbol('parent'),agent={},host={id:'execution-host',cwd:'/work'};
+  const definition={name:'env_inventory'};
+  const toolStep={agent,declares:t=>t===definition};
+  const outer={token,host,environment:host,toolStep,toolSet:{}};
+  const tools={get:()=>definition,setHosts(){}};
+  assert.deepEqual(nestedToolContext(tools,outer),{parent:{token,host},toolStep});
+  assert.deepEqual(nestedToolContext({setEnvironments(){}},outer),{parent:{token,environment:host},toolStep});
+  assert.deepEqual(nestedToolContext({},outer),{parent:token,toolStep});
+  assert.deepEqual(nestedToolContext({executable(){}},outer),{parent:token,toolSet:outer.toolSet});
+  assert.equal(resolveEnvironmentTool(tools,definition,agent,toolStep),definition);
+  assert.equal(resolveEnvironmentTool(tools,definition,{},toolStep),undefined);
+  assert.equal(resolveEnvironmentTool(tools,definition,agent,{agent,declares:()=>false}),undefined);
+  assert.equal(resolveEnvironmentTool({...tools,get:()=>undefined},definition,agent,toolStep),undefined);
 });

@@ -28,18 +28,58 @@ window.__ModuleLoader__.load({
     const panelId='dsh-environment-manager';
     const deepLinkParam='dshEnvVerifyHost';
 
-    function PanelIcon({size=16}) {
-      return el('span',{'aria-hidden':true,style:{display:'inline-flex',alignItems:'center',justifyContent:'center',
-        boxSizing:'border-box',width:size,height:Math.round(size*0.84),border:'1.5px solid currentColor',
-        borderRadius:3,font:'bold '+Math.round(size*0.72)+'px/1 monospace'}},'›_');
+    const inboxListeners=new Set();
+    let inbox={rows:[],session:null,selected:null,deferred:new Set(),global:false,message:''};
+    const snapshot=()=>inbox;
+    function subscribe(listener){
+      inboxListeners.add(listener);
+      return ()=>inboxListeners.delete(listener);
+    }
+    function changeInbox(fields){
+      inbox={...inbox,...fields};
+      for(const listener of inboxListeners)listener();
+    }
+    const useInbox=()=>React.useSyncExternalStore(subscribe,snapshot);
+    function dismissRequest(id){
+      changeInbox({selected:null,deferred:new Set([...inbox.deferred,id])});
+    }
+    function replacePending(rows){
+      const ids=new Set(rows.map(row=>row.id));
+      const closed=inbox.selected && !ids.has(inbox.selected);
+      const deferred=new Set([...inbox.deferred].filter(id=>ids.has(id)));
+      if(!closed && deferred.size===inbox.deferred.size && JSON.stringify(rows)===JSON.stringify(inbox.rows))return;
+      changeInbox({rows,deferred,
+        ...(closed?{selected:null,message:'这项申请已结束，请核对最新待办。'}:{})});
+    }
+    function PanelIcon({size=16,openApprovals}) {
+      const count=useInbox().rows.length;
+      return el('span',{style:{position:'relative',display:'inline-flex'}},
+        el('span',{'aria-hidden':true,style:{display:'inline-flex',alignItems:'center',justifyContent:'center',
+          boxSizing:'border-box',width:size,height:Math.round(size*0.84),border:'1.5px solid currentColor',
+          borderRadius:3,font:'bold '+Math.round(size*0.72)+'px/1 monospace'}},'›_'),
+        count>0 && el('span',{title:'查看 '+count+' 项环境审批','aria-label':count+' 项待审批',
+          onClick:event=>{event.stopPropagation();openApprovals();},
+          style:{position:'absolute',insetInlineStart:'65%',bottom:'50%',padding:'1px 4px',borderRadius:8,
+            background:'var(--dsw-alias-state-error-primary, #ab3630)',color:'white',font:'bold 10px/1.2 sans-serif'}},count));
     }
 
+    const pendingHash='#pending-approvals';
     function ConsolePanel({back,readTarget,consumeTarget}) {
       const state=useRoute(null);
       const [target]=React.useState(readTarget);
+      const [pendingLink,setPendingLink]=React.useState(()=>target?.pending?pendingHash:'');
+      React.useEffect(()=>{
+        const open=event=>{
+          event.preventDefault();
+          setPendingLink(value=>value===pendingHash?pendingHash+'-open':pendingHash);
+        };
+        window.addEventListener('dsh-environment-open-approvals',open);
+        return ()=>window.removeEventListener('dsh-environment-open-approvals',open);
+      },[]);
       React.useEffect(()=>{if(target)consumeTarget(target);},[target,consumeTarget]);
       const address=state.url&&new URL(state.url);
-      if(address && target)for(const [key,value] of Object.entries(target))address.searchParams.set(key,value);
+      if(address && target && !target.pending)for(const [key,value] of Object.entries(target))address.searchParams.set(key,value);
+      if(address && pendingLink)address.hash=pendingLink;
       return el('section',{'aria-label':'环境管理',style:{display:'flex',flexDirection:'column',width:'100%',
         height:'100%',minHeight:0,minWidth:0,overflow:'hidden'}},
         el('header',{style:{display:'flex',alignItems:'center',
@@ -86,14 +126,14 @@ window.__ModuleLoader__.load({
       const facts=[['对话',row.chatId],['所属环境',row.env],['目标节点',row.hostName+' · '+row.address],['登录账号',row.user]];
       if(row.approvalReason)facts.push(['强制审批原因',row.approvalReason]);
       if(row.riskReview)facts.push(['AI 风险评估',({low:'低风险',high:'存在风险',unknown:'无法确定'}[row.riskReview.level]||'无法确定')+' · '+row.riskReview.reason]);
-      if(row.startupNotice)facts.push(['管理员切换',row.startupNotice]);
+      if(row.startupNotice)facts.push(['执行说明',row.startupNotice]);
       if(connection && row.grantAccounts)facts.push(['可接入账号',row.grantAccounts.join('、')||'账号已变更，请重新申请']);
       if(plan)facts.push(['执行账号',row.expectedUser]);
       else if(!connection)facts.push(['当前账号',row.expectedUser],[switching?'切换目标':'执行账号',switching?'root':row.expectedUser],[input?'任务与应答':'命令',row.command]);
       if(offer)facts.push(['免审规则文件',offer.configFile]);
       if(offer?.allCommands)facts.push(['免审范围',offer.openAll?'含 ALL：全部命令与应答（未排除项）':'含 ALL：仅可静态核对的命令']);
       const scopeHint=offer?.openAll?'当前文件包含不限参数的 ALL，覆盖全部未排除命令与应答。':offer?.allCommands?'当前文件包含 ALL，仅覆盖可静态核对的命令。':'';
-      return el('dialog',{ref,onCancel:e=>{e.preventDefault();later();},style:{color:'var(--dsw-alias-label-primary, CanvasText)',background:'var(--dsw-alias-bg-layer-1, Canvas)',border:'1px solid var(--dsw-alias-border-l3, currentColor)',borderRadius:12,padding:20,maxWidth:'min(90vw, 560px)',maxHeight:'85vh',overflow:'auto'}},
+      return el('dialog',{ref,onCancel:e=>{e.preventDefault();later();},style:{pointerEvents:'auto',color:'var(--dsw-alias-label-primary, CanvasText)',background:'var(--dsw-alias-bg-layer-1, Canvas)',border:'1px solid var(--dsw-alias-border-l3, currentColor)',borderRadius:12,padding:20,maxWidth:'min(90vw, 560px)',maxHeight:'85vh',overflow:'auto'}},
         el('h3',{style:{margin:'0 0 12px',fontSize:16,fontWeight:600}},input?'向当前程序发送这次应答？':plan?'允许此命令组？':connection?'允许此对话接入节点？':switching?'在共享终端切换用户？':'允许执行这条命令？'),el('dl',{style:{display:'grid',gridTemplateColumns:'6.5em minmax(0, 1fr)',gap:'6px 10px',fontSize:13}},
           ...facts.flatMap(([k,v])=>[el('dt',{key:k,style:{color:'var(--dsw-alias-label-secondary, inherit)'}},k),el('dd',{key:k+'v',style:{margin:0,overflowWrap:'anywhere',whiteSpace:'pre-wrap'}},v)])),
         plan&&el('ol',{'aria-label':'待授权的命令',style:{paddingInlineStart:'2em'}},...(row.commands||[]).map((command,i)=>
@@ -108,12 +148,95 @@ window.__ModuleLoader__.load({
           canRemember&&button('本会话允许此命令',()=>choose(true,{rememberCommand:true}),false,!offer),
           offer&&button((connection?'允许接入并按配置免审':'按配置免审')+(includeRoot?'（含管理员）':''),()=>choose(true,{scope:true}),needsRoot&&!includeRoot,true)));
     }
+    const noticeStyle={position:'fixed',insetInlineEnd:16,top:'var(--dsh-frame-overlay-top, 16px)',zIndex:1000,pointerEvents:'auto',
+      maxWidth:'min(90vw, 420px)',padding:'10px 14px',borderRadius:10,boxShadow:'0 3px 16px #0003',
+      color:'var(--dsw-alias-label-primary, CanvasText)',background:'var(--dsw-alias-bg-layer-1, Canvas)',
+      border:'1px solid var(--dsw-alias-border-l2, currentColor)',overflowWrap:'anywhere'};
+    const kinds={connect:'接入节点',run:'执行命令',scope:'申请免审范围',command_plan:'执行命令组',
+      elevate:'切换账号',switch_root:'切换账号',terminal_reply:'提交终端应答',
+      'files.list':'列出文件','files.read':'读取文件','files.write':'写入文件'};
+    async function readRequests(query,signal){
+      const url=route();
+      url.search=new URLSearchParams(query);
+      const response=await fetch(url,{credentials:'same-origin',cache:'no-store',signal});
+      if(!response.ok)throw Object.assign(Error('无法读取审批，请检查宿主登录状态。'),{status:response.status});
+      return (await response.json()).requests;
+    }
+    function ApprovalDetail({id,chatId,onDone}){
+      const [row,setRow]=React.useState(null);
+      const [error,setError]=React.useState('');
+      const [attempt,retry]=React.useReducer(value=>value+1,0);
+      React.useEffect(()=>{
+        const controller=new AbortController();
+        setError('');
+        readRequests({session:chatId,id},controller.signal).then(rows=>{
+          if(controller.signal.aborted)return;
+          const match=rows.find(item=>item.id===id && item.chatId===chatId);
+          if(match)setRow(match);
+          else onDone(id,'这项申请已结束，请核对最新待办。');
+        }).catch(error=>{if(!controller.signal.aborted)setError(error.message);});
+        return ()=>controller.abort();
+      },[id,chatId,attempt,onDone]);
+      if(row)return el(Prompt,{row,later:()=>dismissRequest(id),resolve:()=>onDone(id,'')});
+      if(!error)return null;
+      return el('div',{role:'alert',style:noticeStyle},error,' ',
+        el('button',{onClick:retry},'重试'),' ',el('button',{onClick:()=>dismissRequest(id)},'稍后处理'));
+    }
+    function finishRequest(id,message){
+      changeInbox({selected:inbox.selected===id?null:inbox.selected,rows:inbox.rows.filter(row=>row.id!==id),
+        deferred:new Set([...inbox.deferred,id]),message});
+    }
+    function ApprovalOverlay(){
+      const state=useInbox();
+      React.useEffect(()=>{
+        const controller=new AbortController();
+        let timer,running=false;
+        async function refresh(){
+          if(running || controller.signal.aborted)return;
+          clearTimeout(timer);
+          running=true;
+          try{
+            const rows=await readRequests({view:'pending'},controller.signal);
+            if(!controller.signal.aborted)replacePending(rows);
+          }catch(error){
+            if(!controller.signal.aborted){
+              if(error.status===401 || error.status===403)replacePending([]);
+              else replacePending(inbox.rows.filter(row=>row.expiresAt>Date.now()));
+            }
+          }finally{
+            running=false;
+            if(!controller.signal.aborted)timer=setTimeout(refresh,2000);
+          }
+        }
+        refresh();
+        window.addEventListener('focus',refresh);
+        document.addEventListener('visibilitychange',refresh);
+        return ()=>{
+          controller.abort();clearTimeout(timer);
+          window.removeEventListener('focus',refresh);
+          document.removeEventListener('visibilitychange',refresh);
+        };
+      },[]);
+      const local=state.rows.find(row=>row.chatId===state.session && !state.deferred.has(row.id));
+      const selected=state.rows.find(row=>row.id===state.selected) || local;
+      if(selected)return el(ApprovalDetail,{key:selected.id,id:selected.id,chatId:selected.chatId,onDone:finishRequest});
+      const other=state.rows.find(row=>row.chatId!==state.session && !state.deferred.has(row.id));
+      if(other)return el('aside',{'aria-label':'环境审批提醒',style:noticeStyle},
+        el('span',{role:'status'},'会话 '+other.chatId+' 请求'+(kinds[other.kind]||'执行环境操作')+'。'),' ',
+        el('button',{type:'button',onClick:()=>changeInbox({selected:other.id,message:''})},'查看'),' ',
+        el('button',{type:'button',onClick:()=>dismissRequest(other.id)},'稍后处理'));
+      if(state.message)return el('aside',{style:noticeStyle},el('span',{role:'status'},state.message),' ',
+        el('button',{onClick:()=>changeInbox({message:''})},'关闭'));
+      return null;
+    }
     const mountedHeaders=new Set();
     function useCommandSubmission(sessionId) {
       React.useEffect(()=>{
         if(!sessionId)return;
         const scope={sessionId};
         mountedHeaders.add(scope);
+        const syncSession=()=>changeInbox({session:mountedHeaders.size===1?[...mountedHeaders][0].sessionId:null});
+        syncSession();
         // DSH exposes the conversation composer independently of the terminal iframe.
         const submit=event=>{
           if(!event.isTrusted || mountedHeaders.size!==1 || event.isComposing || event.keyCode===229)return;
@@ -136,6 +259,7 @@ window.__ModuleLoader__.load({
         document.addEventListener('click',submit,true);
         return ()=>{
           mountedHeaders.delete(scope);
+          syncSession();
           document.removeEventListener('keydown',submit,true);
           document.removeEventListener('click',submit,true);
         };
@@ -143,6 +267,12 @@ window.__ModuleLoader__.load({
     }
     function Header({sessionId}) {
       useCommandSubmission(sessionId);
+      const state=useInbox();
+      if(!state.global)return el(SessionApproval,{sessionId});
+      const row=state.rows.find(row=>row.chatId===sessionId);
+      return row?el('button',{type:'button',onClick:()=>changeInbox({selected:row.id,message:''})},'待授权'):null;
+    }
+    function SessionApproval({sessionId}) {
       const state=useRoute(sessionId);
       const [hidden,setHidden]=React.useState(null);
       const row=sessionId && state.requests.find(r=>r.chatId===sessionId);
@@ -172,8 +302,18 @@ window.__ModuleLoader__.load({
         }
         return release;
       });
+      ctx.slots.inject('shell.overlay',()=>{
+        const release=ctx.slots.register({name:'shell.overlay',id:panelId},ApprovalOverlay);
+        changeInbox({global:true});
+        return ()=>{release();changeInbox({global:false,rows:[],deferred:new Set(),selected:null,message:''});};
+      });
+      const openApprovals=()=>{
+        const event=new Event('dsh-environment-open-approvals',{cancelable:true});
+        if(window.dispatchEvent(event))target={pending:true};
+        ctx.layout.selectPanel(panelId);
+      };
       ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({
-        name:'sidebar.panellist',id:panelId,order:20,label:()=>'环境管理'},PanelIcon));
+        name:'sidebar.panellist',id:panelId,order:20,label:()=>'环境管理',inject:()=>({openApprovals})},PanelIcon));
       ctx.slots.inject('conversation.session.header.actions',()=>ctx.slots.register({
         name:'conversation.session.header.actions',id:'dsh-environment-manager',order:86},Header));
     }};

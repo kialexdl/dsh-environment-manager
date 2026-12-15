@@ -151,3 +151,43 @@ test('0.2.3 chat approval route accepts verified desktop session and rejects inv
   assert.equal((await request(null)).code, 403);
 });
 
+
+test('cross-session notices expose only live summaries and open the exact original request',async()=>{
+  const answers=new HumanAnswers();
+  const owner={principal:{kind:'owner'}};
+  let peer=owner, bound=true;
+  const handle=answers.handle({browserPeer:owner,admit:()=>({peer})},{sessionAllowed:id=>id!=='archived'});
+  const expiresAt=Date.now()+120000;
+  const abort=new AbortController();
+  const ask=(chatId,id,current)=>answers.ask(chatId,{id,kind:'run',expiresAt,command:'private command',user:'private user'},
+    abort.signal,current);
+  const waiting=[ask('A','one',()=>bound),ask('A','two'),ask('B','three'),ask('archived','four')];
+  async function get(query){
+    const req=Object.assign(Readable.from([]),{method:'GET',url:ROUTE+query,headers:{host:'localhost'}});
+    const res={writeHead(status){this.status=status;},end(body){this.json=JSON.parse(body);}};
+    await handle(req,res);
+    return res;
+  }
+  try{
+    peer={principal:{kind:'owner'}};
+    assert.equal((await get('?view=pending')).status,403);
+    peer=owner;
+    assert.deepEqual((await get('')).json.requests,[]);
+    assert.deepEqual((await get('?view=pending')).json.requests,
+      [['A','one'],['A','two'],['B','three']].map(([chatId,id])=>({id,chatId,kind:'run',expiresAt})));
+    assert.deepEqual((await get('?session=B&id=one')).json.requests,[]);
+    assert.deepEqual((await get('?session=archived&id=four')).json.requests,[]);
+    const details=(await get('?session=A&id=two')).json.requests;
+    assert.equal(details.length,1);
+    assert.equal(details[0].command,'private command');
+    assert.equal(typeof details[0].challenge,'string');
+    bound=false;
+    assert.deepEqual((await get('?view=pending')).json.requests.map(row=>row.id),['two','three']);
+    assert.deepEqual((await get('?session=A&id=one')).json.requests,[]);
+    abort.abort();
+    assert.deepEqual((await get('?view=pending')).json.requests,[]);
+  }finally{
+    abort.abort();
+    await Promise.all(waiting);
+  }
+});

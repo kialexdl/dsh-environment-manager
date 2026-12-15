@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {nestedToolContext, resolveEnvironmentTool} from './tool-access.js';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {isAbsolute} from 'node:path';
@@ -22,7 +23,7 @@ export function registerDownstream(ctx, operations, gate, workspaceAdmin) {
   ctx.on('tools/execute',async (exec,next)=>{
     if (!exec.agent || typeof exec.token!=='symbol') return next();
     const lifetime=new AbortController();
-    const parent=inflight.get(exec.parent);
+    const parent=inflight.get(exec.parent?.token ?? exec.parent);
     const workspaceId=parent?parent.workspaceId:gate.workspaceFor(exec.agent.id);
     inflight.set(exec.token,{exec,lifetime,workspaceId});
     try {return await next();}
@@ -48,13 +49,12 @@ export function registerDownstream(ctx, operations, gate, workspaceAdmin) {
       try {
         if (!pipeline) {
           const Pipeline=await loadPipeline();
-          pipeline=new Pipeline(ctx,{get(name,scope,toolSet) {
-            const visible=ctx.tools.executable(name,scope,toolSet);
-            return visible && visible===definitions.get(name)?visible:undefined;
+          pipeline=new Pipeline(ctx,{get(name,scope,step) {
+            return resolveEnvironmentTool(ctx.tools,definitions.get(name),scope,step);
           }});
         }
         const call=await pipeline.prepare({callId:randomUUID(),rootCallId:outer.rootCallId,
-          parent:outer.token,toolSet:outer.toolSet,agent:outer.agent,name:definition.name,arguments:args,signal});
+          ...nestedToolContext(ctx.tools,outer),agent:outer.agent,name:definition.name,arguments:args,signal});
         assertWorkspace();
         signal.throwIfAborted();
         const outcome=call.kind==='dispatch'?await pipeline.dispatch(call.exec):call;

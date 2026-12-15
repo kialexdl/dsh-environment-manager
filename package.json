@@ -1,6 +1,6 @@
 {
   "name": "dsh-environment-manager",
-  "version": "0.1.11-rc.11",
+  "version": "0.1.12-rc.1",
   "description": "DSH 环境资产、按对话授权的多节点 SSH 共享终端",
   "type": "module",
   "main": "./dsh/host.js",
@@ -10,8 +10,8 @@
     "./client": "./dsh/client.js",
     "./package.json": "./package.json"
   },
-  "engines": {"node": ">=24.9.0", "dsh": "^0.2.2-alpha.3 || ^0.2.3-alpha.1"},
-  "peerDependencies": {"@deepseek-ai/dsh-tools": "^0.2.2-alpha.3 || ^0.2.3-alpha.1"},
+  "engines": {"node": ">=24.9.0", "dsh": "^0.2.2-alpha.3 || ^0.2.3-alpha.1 || ^0.3.0-rc.1"},
+  "peerDependencies": {"@deepseek-ai/dsh-tools": "^0.2.2-alpha.3 || ^0.2.3-alpha.1 || ^0.3.0-rc.1"},
   "peerDependenciesMeta": {"@deepseek-ai/dsh-tools": {"optional": true}},
   "bin": {"dsh-environment-console": "./bin/console.mjs"},
   "dsh": {

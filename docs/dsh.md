@@ -1,12 +1,12 @@
 # DeepSeek Harness 插件安装与接入
 
-本插件包含 Cordis 宿主模块及浏览器客户端模块。宿主注册工具、管理工作区绑定和本机控制台，浏览器模块在 DSH（DeepSeek Harness）网页侧栏的「工作区」列表上方提供「环境管理」，并在中央主区域内展示控制台。安装包声明支持 0.2.2-alpha.3 至 0.3.0 之前的宿主版本。
+本插件包含 Cordis 宿主模块及浏览器客户端模块。宿主注册工具、管理工作区绑定和本机控制台，浏览器模块在 DSH（DeepSeek Harness）网页侧栏的「工作区」列表上方提供「环境管理」，并在中央主区域内展示控制台。安装包支持 DSH 0.3.0-rc.1，并保留 0.2.2 和 0.2.3 系列的兼容入口。
 
-## DSH 0.2.3 接入
+## DSH 0.3.0-rc.1 接入
 
-本版面向 0.2.3-alpha.2，也保留 0.2.2 系列从 alpha.3 起的接入方式。0.2.3-alpha.2 使用命令行启动时，请使用 Node.js 24.22.3 及以上的 24.x，或 26.13.1 及以上版本。桌面版使用它自带的运行时。
+通过命令行启动 DSH 0.3.0-rc.1 时，请使用 Node.js 24.22.3 及以上的 24.x，或 26.13.1 及以上版本。桌面版使用它自带的运行时。
 
-0.2.3 的网页服务会将宿主已经认证的访问方交给路由处理函数。插件向宿主认证服务复核属于该访问方的浏览器登录凭据，再提供资产管理和对话审批。本地登录、远程登录链接及设备配对使用 DSH 原有的登录流程。外部插件调用环境管理工具仍须提供真实且有效的会话执行上下文。
+从 0.2.3 起，网页服务会将宿主已经认证的访问方交给路由处理函数。插件向宿主认证服务复核属于该访问方的浏览器登录凭据，再提供资产管理和对话审批。本地登录、远程登录链接及设备配对使用 DSH 原有的登录流程。外部插件调用环境管理工具仍须提供真实且有效的会话执行上下文。
 
 当宿主启用 PTC（Programmatic Tool Calling，程序化工具调用）时，模型从本轮工具声明中读取绑定，使用 `run_code`（运行程序）的 Node 模式执行。例如 `inspect(JSON.parse(await tools.env_inventory({})).hosts)` 会显示本工作区节点。在不同轮次查看同一 SSH 任务时，继续使用工具返回的任务编号和游标。宿主保留的程序变量与远端终端的目录、身份、变量各自由对应的运行时管理。
 
@@ -15,13 +15,13 @@
 Windows 在下载目录打开 PowerShell，安装包中已包含 SSH（Secure Shell，安全外壳协议）客户端。下例使用 `web`（网页配置）。使用 DSH 桌面版时，先启动一次桌面应用，启用其自带的 `dsh` 命令并完全退出桌面应用。打开新的 PowerShell，使用该命令将下例的配置改为 `desktop`（桌面配置）。具体步骤见[桌面版安装说明](../README.md#dsh-桌面版安装与升级)。
 
 ```powershell
-dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.11-rc.11.tgz').Path
+dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.1.tgz').Path
 ```
 
 Linux 安装运行依赖（见主说明），然后执行：
 
 ```sh
-dsh plugin --profile web add /absolute/path/dsh-environment-manager-0.1.11-rc.11.tgz
+dsh plugin --profile web add /absolute/path/dsh-environment-manager-0.1.12-rc.1.tgz
 ```
 
 在相同配置和宿主账号下重启原实例，再刷新浏览器；前台运行网页配置时使用 `dsh --profile web`。
@@ -46,11 +46,20 @@ dsh plugin --profile web add /absolute/path/dsh-environment-manager-0.1.11-rc.11
 
 Windows 上的数据目录可使用 `C:/DSH/environment-manager` 这样的绝对路径。旧配置中的 `workspaceId`（工作区编号）或 `workspaceDirectory`（工作区目录）仅用来识别升级前的归属。新环境从资产页面绑定。浏览器管理口令及资产凭据由宿主账号读取，使用者与来访插件共享该操作系统的信任边界。多个不互信的操作者应各自使用独立的宿主账号和 DSH 实例。
 
-## 会话内审批
+桌面版和源码版同时运行时，每个实例需要独占各自的插件数据目录。若源码版以 `web`（网页配置）启动，可在其 `profiles/web/cordis.patch.yml` 中覆盖已安装的条目。合并时保留已有的其他配置键，端口设为 0 可自动分配空闲端口。首次使用空目录时，请在源码版单独导入资产、绑定工作区。
+
+```yaml
+- id: environment-manager
+  config:
+    dataDir: 'D:/DSH-Data/environment-manager-dev'
+    consolePort: 0
+```
+
+## 会话内审批与跨会话提醒
 
 主机密钥核验由操作者在环境管理网页完成。对话遇到尚未信任的节点或已变化的密钥会中止，工具结果提供对应节点的核验入口。人工核验后重新发起对话调用；节点授权仍按原有策略独立检查。
 
-默认 browser（浏览器）模式仅接受经过 DSH 验证的所有者浏览器。网页向宿主查询本会话的活动申请，在会话页显示目标节点、账号与操作，点击后提交一次性请求标记。关闭窗口可稍后处理，直至原工具调用结束或过期。节点管理员也能从独立控制台批准同一请求。机器审批器的返回值无法代替该浏览器点击。
+默认 browser（浏览器）模式仅接受经过 DSH 验证的所有者浏览器。主界面定期读取当前所有者可见的待办摘要。当前会话自动打开审批框，其他会话显示提醒。点「查看」按来源会话和申请编号获取详情，核对节点、账号及操作后提交一次性请求标记。点「稍后处理」可收起该项，侧栏「环境管理」角标可打开全部待办。节点管理员也能从独立控制台批准同一请求。机器审批器的返回值无法代替该浏览器点击。
 
 可选 human-only-dsh（信任仅人工的宿主审批器）模式接入官方 ctx.approval.request。仅在部署已经将答复方限定为人工用户时启用。官方服务返回的一次性同意本身不注明答复来自人还是机器。插件统一在每次派发前再校验当前对话的节点授权、命令策略、凭据及主机指纹。
 
@@ -114,6 +123,8 @@ notepad "$env:USERPROFILE\.dsh-environment-manager\dsh\approval-exemptions.sudoe
 
 ## 受信插件如何复用已有 SSH 能力
 
+在 DSH 0.3.0-rc.1 中，协作插件通过宿主的原生工具注册表调用本轮可见的环境工具。仅提供 `run_code` 的预设通过该程序入口使用宿主声明的环境工具绑定。
+
 协作插件声明对 environmentManager 服务的依赖，在自己的工具执行函数中传入 DSH 提供的原始执行上下文。调用返回结构化数据，目标和身份编号取自平台资产目录。原调用返回后，其执行上下文立即失效。
 
 ```js
@@ -149,11 +160,19 @@ async function uptimeFor(ctx, execution, hostId, identityId) {
 
 ## 基础文本交互接口
 
+升级到 0.1.12 后，普通命令默认使用原生终端。上游若依赖自动应答，请在首次执行时指定 `mode`。以下为一个示例，替换示例主机和登录标识后使用。
+
+```json
+{"hostId":"example","identityId":"ops","command":"python3 guide.py","mode":"isolated","timeout":10}
+```
+
+`result.dispatch`（实际执行路径）会区分 `native`（原生）、`isolated`（隔离交互）、`managed-user`（受管账号切换）和 `policy-` 前缀（按规则固定执行路径）。`activity`（活动状态）中的 `possible_input` 仅表示疑似提问。原生任务等待输入时请人工接手，不要重发命令。查询发现另一层 Bash 时，`foregroundShell`（前台命令行）仅供核对，不证明可输入。受管切换成功后 `shellReady`（目标命令行就绪）为真，`commandExited`（原命令已退出）为假，退出码为空。切回上一层后须重新核对身份。
+
 三个工具都使用原登录身份的 `hostId`（节点编号）和 `identityId`（身份编号）。任务属于当前工作区的这场对话、这条连接和这次前台执行。模型应按输出决定答复还是继续等待。等待到期后直接查询原任务。重新执行命令会启动另一项任务。
 
 | 工具 | 参数 | 返回时机 |
 | --- | --- | --- |
-| `env_run`（启动命令） | 原有 `command`（命令）、可选命令组、`timeout`（本次最多等待秒数）、`expect_end_str`（预期文字） | 默认最多等待 30 秒。0 表示命令发出后即可返回任务编号。 |
+| `env_run`（启动命令） | `command`（命令）、`mode`（默认 native 原生，需要自动应答时显式选 isolated 隔离交互）、可选命令组、`timeout`（本次最多等待秒数）、`expect_end_str`（预期文字） | 默认最多等待 30 秒。0 表示命令发出后即可返回任务编号。 |
 | `env_terminal_state`（查询任务） | 可选 `runId`（任务编号）、`cursor`（输出游标）、等待秒数、预期文字 | 默认立即返回最近一页。携带游标从该处继续。设置正数等待时间可等到新增输出、预期文字、完成或到期。查询不会创建连接。 |
 | `env_interact`（应答任务） | 任务编号、`inputToken`（最新的一次性输入凭据），以及 `text`（单行文字）配可选 `enter`（附加回车），或 `key`（单个按键），另可带等待秒数及预期文字 | 输入后按本轮新增输出来判断。默认最多等待 30 秒。按键支持 `Enter`（回车）、`Space`（空格）、`Backspace`（退格）。 |
 
@@ -181,6 +200,7 @@ async function uptimeFor(ctx, execution, hostId, identityId) {
 
 ## 官方契约参考
 
+- [DSH 0.3.0-rc.1 工具注册与执行](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/core/tools/README.zh.md)
 - [DSH 0.2.3-alpha.1 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.1)
 - [DSH 0.2.3-alpha.2 运行时要求](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.2)
 

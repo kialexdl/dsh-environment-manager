@@ -20,7 +20,7 @@ test('stream matcher handles fragmented UTF-8 and terminal controls, and keeps t
   run.output(Buffer.from('x'.repeat(100000)+'TAIL'));
   const state=await run.wait(waitSettings({cursor:0,timeout:0}),{query:true});
   assert.ok(state.outputTruncated);assert.ok(state.hasMore);assert.ok(state.lastLine.endsWith('TAIL'));
-  const paged=new TextRun({});
+  const paged=new TextRun({mode:'isolated'});
   paged.submitted();paged.started=true;
   paged.output(Buffer.from('x'.repeat(12*1024-1)+'🌏'+'\n下一项？\n'));
   const first=paged.snapshot('state',0);
@@ -47,7 +47,7 @@ for(const backend of ['node','native']){
     let decisions=0;
     const context={chatId:'chat',consumeUserCommand:()=>true,approve:()=>{decisions++;return true;}};
     const call=(op,args={},who=context)=>service.ai(who,op,{...target,...args}).then(reply=>reply.result);
-    const run=(command,opts)=>call('run',{command,...opts});
+    const run=(command,opts)=>call('run',{command,mode:'isolated',...opts});
     const state=(args={})=>call('terminal_state',args);
     const reply=(r,args)=>call('interact',{runId:r.runId,inputToken:r.inputToken,...args});
     await service.human('host.put',{host:{...endpoint.host,id:'one',name:'loopback'}});

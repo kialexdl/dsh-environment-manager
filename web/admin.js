@@ -670,89 +670,201 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     });
   }
 
-  function environmentWorkspaces(panel, env, picking = false) {
-    if (!data().workspaceAvailable) {
-      panel.innerHTML = '<h2>绑定工作区 · ' + e(env.name) + '</h2><p class="de-note">在 DSH（DeepSeek Harness）中启用插件后，可为此环境添加或移除工作区。</p>';
-      return;
-    }
-    const current = () => main.contains(panel);
-    function describeRow(w) {
-      const name = w.name === w.path ? w.path?.split(/[\\/]/).filter(Boolean).at(-1) : w.name;
-      const detail = [w.path || w.id, w.available === false ? '已不在宿主工作区列表' : null].filter(Boolean).join(' · ');
-      return '<span class="de-ws-name"><strong>' + e(name || w.id) + '</strong><small>' + e(detail) + '</small></span>';
-    }
-    function render(state, isPicking = false, selection = [], message = '') {
-      if (!current()) return;
-      if (state?.envId !== env.id || !Array.isArray(state.bound) || !Array.isArray(state.choices)) throw Error('未取得当前环境的工作区绑定');
-      const boundIds = new Set(state.bound.map(w => w.id));
-      const choices = state.choices.filter(w => !boundIds.has(w.id));
-      const adding = isPicking && choices.length > 0;
-      panel.innerHTML =
-        '<div class="de-section-head"><h2>绑定工作区 · ' + e(env.name) + '</h2>' + (!adding && choices.length ? action('ws-add', '添加工作区', 'de-primary de-sm') : '') + '</div>' +
-        (state.bound.length
-          ? '<ul class="de-list de-ws-list">' + state.bound.map(w => '<li>' + describeRow(w) + link('ws-remove', w.id, '解除绑定', 'de-destructive') + '</li>').join('') + '</ul>'
-          : '<p class="de-note">' + (!state.choices.length ? '尚无工作区可选，可先在 DSH 中创建工作区。' : '此环境尚未绑定任何工作区。') + '</p>') +
-        (adding
-          ? '<fieldset class="de-ws-picker"><legend>选择要添加的工作区</legend><div class="de-ws-options">' +
-            choices.map(w => '<label><input type="checkbox" name="addWorkspace" value="' + e(w.id) + '"' + (selection.includes(w.id) ? ' checked' : '') + '>' + describeRow(w) + '</label>').join('') +
-            '</div><div class="de-form-foot">' + action('ws-cancel', '取消') + action('ws-save', '添加所选工作区', 'de-primary') + '</div></fieldset>'
-          : '') +
-        (message ? '<p class="de-error-text" role="alert">' + e(message) + '</p>' : '');
+  // Only explicit changes are submitted. Never replace an environment's full set.
+  const pendingLinks = new Map();
+  let writingLinks = false;
+  let linkErrors = [];
+  let unboundOnly = false;
+  const linkKey = (envId, id) => JSON.stringify([envId, id]);
+  const wsName = w => w.name === w.path ? w.path?.split(/[\\/]/).filter(Boolean).at(-1) || w.id : w.name || w.id;
+  const wsLabel = w => '<span class="de-ws-name"><strong>' + e(wsName(w)) + '</strong><small>' +
+    e(w.path || w.id) + (w.available === false ? ' · 已从宿主移除' : '') + '</small></span>';
 
-      on(panel, 'ws-add', () => render(state, true));
-      on(panel, 'ws-cancel', () => render(state));
-      rows(panel, {
-        'ws-remove': id => {
-          const w = matches(state.bound, id);
-          confirm('解除工作区绑定', '解除「' + (w.name || w.id) + '」与环境「' + env.name + '」的绑定？此工作区的对话将失去对该环境的访问，相关对话连接会断开。环境资产和其他工作区的绑定会保留。', '解除绑定', async (_values, form) => {
-            await api('workspace.unbind', { envId: env.id, workspaceId: id });
-            if (current()) {
-              if (form.isConnected && form.closest('dialog')?.open) closeDialog();
-              await refresh();
-              feedback('已解除工作区绑定');
-            }
-          });
-        }
-      });
-      if (!adding) return;
-      const inputs = Array.from(panel.querySelectorAll('[name=addWorkspace]'));
-      const save = panel.querySelector('[data-action=ws-save]');
-      const selected = () => inputs.filter(el => el.checked).map(el => el.value);
-      const changed = () => {
-        const count = selected().length;
-        save.disabled = !count;
-        save.textContent = count ? '添加所选工作区（' + count + '）' : '添加所选工作区';
-      };
-      inputs.forEach(el => { el.onchange = changed; });
-      changed();
-      on(panel, 'ws-save', async () => {
-        if (save.disabled) return;
-        const ids = selected();
-        panel.querySelectorAll('button,input').forEach(el => { el.disabled = true; });
-        let latest = state;
+  async function describeLinks(envId) {
+    const result = await api('workspace.describe', {envId});
+    if (result?.envId !== envId || !Array.isArray(result.bound) || !Array.isArray(result.choices))
+      throw Error('未取得当前环境的工作区绑定');
+    return result;
+  }
+
+  function reviewLinks(discard = false) {
+    if (writingLinks || !pendingLinks.size) return;
+    const changes = Array.from(pendingLinks.values());
+    const groups = new Map();
+    for (const item of changes) {
+      if (!groups.has(item.envId)) groups.set(item.envId, []);
+      groups.get(item.envId).push(item);
+    }
+    let html = '<p>涉及 ' + groups.size + ' 个环境，共 ' + changes.length + ' 项变更。</p>';
+    for (const [id, items] of groups) {
+      html += '<h3>' + e(matches(data().environments, id)?.name || items[0].envName) + '</h3><ul class="de-list">' +
+        items.map(item => '<li><span class="de-ws-tag '+(item.add?'de-ws-add':'de-ws-del')+'">' +
+          (item.add?'绑定':'解除') + '</span>' + wsLabel(item.w) + '</li>').join('') + '</ul>';
+    }
+    const removing = changes.some(x => !x.add);
+    if (!discard && removing) html += '<p class="de-error-text">解除后，对应工作区的对话将失去该环境的访问权限，相关对话连接会断开。其他绑定和环境资产保留。</p>';
+    bindForm(discard ? '撤销所有未保存的修改？' : '核对绑定变更', html,
+      discard ? '全部撤销' : removing ? '确认变更并解除绑定' : '确认绑定', async () => {
+        if (writingLinks) return;
+        closeDialog();
+        linkErrors = [];
+        if (discard) { pendingLinks.clear(); assets(); return; }
+        writingLinks = true;
+        let completed = 0;
         try {
-          for (const workspaceId of ids) latest = await api('workspace.bind', { envId: env.id, workspaceId });
-          if (current()) { await refresh(); feedback('已为「' + env.name + '」添加 ' + ids.length + ' 个工作区'); }
-        } catch (error) {
-          if (!current()) return;
-          try { latest = await api('workspace.describe', { envId: env.id }); } catch { /* Keep last confirmed state. */ }
-          const remaining = ids.filter(id => !latest.bound.some(w => w.id === id));
-          const completed = ids.length - remaining.length;
-          if (!remaining.length) { await refresh(); feedback('已为「' + env.name + '」添加 ' + completed + ' 个工作区'); return; }
-          render(latest, true, remaining, '添加未完成。' + (completed ? '已保存 ' + completed + ' 项。' : '') + (error?.message || String(error)));
+          assets();
+          for (const [envId, items] of groups) {
+            let state;
+            try { state = await describeLinks(envId); }
+            catch (error) { linkErrors.push(items[0].envName + ' · ' + error.message); continue; }
+            // Confirm additions before removals, and skip already-applied changes on retry.
+            for (const item of items.sort((a,b) => Number(b.add)-Number(a.add))) {
+              const workspaceId = item.w.id;
+              try {
+                const bound = matches(state.bound, workspaceId);
+                if (Boolean(bound) !== item.add) {
+                  const target = bound || matches(state.choices, workspaceId);
+                  if (!target || target.path !== item.w.path || target.name !== item.w.name)
+                    throw Error('工作区已变化，请撤销该项后重新选择');
+                  const next = await api(item.add?'workspace.bind':'workspace.unbind', {envId,workspaceId});
+                  if (next?.envId !== envId || !Array.isArray(next.bound) || !Array.isArray(next.choices) ||
+                      Boolean(matches(next.bound, workspaceId)) !== item.add) throw Error('保存结果未确认，请刷新后核对');
+                  state = next;
+                }
+                pendingLinks.delete(linkKey(envId, workspaceId));
+                completed++;
+              } catch (error) {
+                linkErrors.push(item.envName + ' / ' + wsName(item.w) + ' · ' + error.message);
+              }
+            }
+          }
+        } finally {
+          writingLinks = false;
+          try { await refresh(); } catch (error) {
+            if (main.querySelector('.de-bind')) assets();
+            report(error);
+            return;
+          }
+          feedback('已确认 ' + completed + ' 项' + (pendingLinks.size ? '，还有 ' + pendingLinks.size + ' 项待核对' : '，绑定已更新'));
         }
       });
+  }
+
+  function environmentWorkspaces(panel, envs, currentEnv) {
+    const ds = data();
+    if (!envs.length) { panel.innerHTML = '<p class="de-note">请先新增环境，再为其绑定工作区。</p>'; return; }
+    if (currentEnv) { envQuery = ''; unboundOnly = false; }
+    const counts = new Map();
+    for (const h of arr(ds.hosts)) counts.set(h.envId, (counts.get(h.envId)||0)+1);
+    const summaries = new Map(envs.map(env => [env.id, arr(ds.workspaceBindings?.[env.id]).length]));
+    let selected = currentEnv || matches(envs, workspaceEnvId) || envs[0];
+    let serial = 0;
+    panel.innerHTML = '<div class="de-bind">' +
+      '<aside><div class="de-section-head"><strong>环境 · '+envs.length+'</strong>'+action('only', '仅看未绑定','de-sm')+'</div>' +
+      '<input type="search" data-env-search aria-label="搜索环境" placeholder="搜索环境名称" value="'+e(envQuery)+'">' +
+      '<div data-env-list></div></aside><section data-ws-box></section>' +
+      '<footer><div data-summary aria-live="polite"></div>'+action('discard','撤销全部')+action('review','检查并保存','de-primary')+'</footer></div>';
+    const find = sel => panel.querySelector(sel);
+    const list = find('[data-env-list]'), box = find('[data-ws-box]');
+    const visible = () => envs.filter(v => (!unboundOnly || !summaries.get(v.id)) && v.name.toLowerCase().includes(envQuery.trim().toLowerCase()));
+    function left() {
+      find('[data-action=only]').textContent = unboundOnly ? '显示全部' : '仅看未绑定';
+      list.innerHTML = visible().map(env => '<button type="button" class="de-ws-env" data-key="'+e(env.id)+'" aria-pressed="'+(selected?.id===env.id)+'">' +
+        '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="16" height="6" rx="2"/><rect x="2" y="11" width="16" height="6" rx="2"/><path d="M5 6h2m-2 8h2"/></svg><span>'+e(env.name)+'<small>' +
+        (counts.get(env.id)||0)+' 台主机 · '+(!ds.workspaceAvailable?'宿主未连接':summaries.get(env.id)?'已绑定 '+summaries.get(env.id)+' 个':'未绑定')+'</small></span>' +
+        (Array.from(pendingLinks.values()).some(d=>d.envId===env.id)?'<b title="待提交">●</b>':'')+'</button>').join('') || '<p class="de-note">没有匹配的环境</p>';
+      for (const b of list.querySelectorAll('button')) b.onclick = () => {
+        const env = matches(envs,b.dataset.key);
+        if (currentEnv && env.id !== currentEnv.id) { workspaceEnvId = env.id; setScope(env.id); return; }
+        load(env);
+      };
     }
-    async function load() {
-      panel.innerHTML = '<h2>绑定工作区 · ' + e(env.name) + '</h2><p class="de-note" role="status">正在读取…</p>';
-      try { render(await api('workspace.describe', { envId: env.id }), picking); }
-      catch (error) {
-        if (!current()) return;
-        panel.innerHTML = '<h2>绑定工作区 · ' + e(env.name) + '</h2><p class="de-error-text" role="alert">' + e(error?.message || error) + '</p>' + action('ws-retry', '重试');
-        on(panel, 'ws-retry', load);
+    function footer() {
+      if (!pendingLinks.size) {
+        linkErrors = [];
+        panel.querySelector('[data-link-error]')?.remove();
       }
+      const items = Array.from(pendingLinks.values()), adds = items.filter(d=>d.add).length;
+      find('[data-summary]').innerHTML = writingLinks ? '正在逐项保存…' : items.length ?
+        new Set(items.map(d=>d.envId)).size+' 个环境　<span class="de-ws-tag de-ws-add">新增 '+adds+'</span> <span class="de-ws-tag de-ws-del">解除 '+(items.length-adds)+'</span>' :
+        '切换环境会保留未保存的选择';
+      for (const b of panel.querySelectorAll('footer button')) b.disabled = writingLinks || !items.length;
     }
-    load();
+    async function load(env) {
+      const version = ++serial;
+      selected = env;
+      left();
+      if (!env) { box.innerHTML = '<p class="de-note">请清除筛选或选择环境。</p>'; return; }
+      workspaceEnvId = env.id;
+      const providers = arr(ds.providers).filter(p=>arr(p.environmentIds).includes(env.id)).map(p=>p.name||p.id);
+      box.innerHTML = '<div class="de-section-head"><h2>'+e(env.name)+'</h2><div class="de-actions">' +
+        action('scope','查看主机','de-sm')+action('edit','改名','de-sm')+action('remove','删除','de-sm de-danger')+'</div></div>' +
+        '<small>覆盖该环境全部 '+(counts.get(env.id)||0)+' 台主机'+(providers.length?' · 可用来源 '+e(providers.join('、')):'')+'</small>' +
+        '<div data-bind-content></div><small>绑定后，对话仍须遵循主机授权与命令审批规则。</small>';
+      on(box,'scope',()=>{assetTab='hosts';setScope(env.id);});
+      on(box,'edit',()=>environmentForm(env));
+      on(box,'remove',()=>deleteAsset('environment',env.id));
+      const body = find('[data-bind-content]');
+      body.innerHTML = '<p class="de-note">'+(ds.workspaceAvailable?'正在读取工作区…':'请在已连接工作区的 DSH 中管理绑定。')+'</p>';
+      if (!ds.workspaceAvailable || writingLinks) return;
+      let state;
+      try { state = await describeLinks(env.id); }
+      catch (err) {
+        body.innerHTML = '<p class="de-error-text">'+e(err.message)+'</p>'+action('retry','重试');
+        on(body,'retry',()=>load(env)); return;
+      }
+      if (serial !== version || !main.contains(panel)) return;
+      const bound = new Set(state.bound.map(w=>w.id));
+      const all = [...state.bound,...state.choices.filter(w=>!bound.has(w.id))];
+      summaries.set(env.id,bound.size);
+      left();
+      body.innerHTML = '<div class="de-section-head"><div class="de-actions">'+
+        ['全部 '+all.length,'已绑定 '+bound.size,'未绑定 '+(all.length-bound.size)].map((t,i)=>action('filter'+i,t,'de-sm')).join('')+
+        '</div><input type="search" aria-label="搜索工作区名称或路径" placeholder="搜索工作区名称或路径"></div><div class="de-bind-rows"></div>';
+      const query = body.querySelector('input'), area = body.querySelector('.de-bind-rows');
+      let filter = 0;
+      function render() {
+        const q = query.value.trim().toLowerCase();
+        const shown = all.filter(w=>(!filter || (filter===1)===bound.has(w.id)) && [w.name,w.path,w.id].some(v=>v?.toLowerCase().includes(q)));
+        body.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',String(filter===i)));
+        area.innerHTML = shown.map(w=>{
+          const change = pendingLinks.get(linkKey(env.id,w.id)), was = bound.has(w.id);
+          const checked = change?.add ?? was;
+          return '<label><input type="checkbox" '+(checked?'checked':'')+'><svg width="19" height="19" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 5h7l2 2h9v11H2zM2 10h18"/></svg>'+wsLabel(w)+
+            '<span class="de-ws-tag '+(change?checked?'de-ws-add':'de-ws-del':was?'de-ok':'')+'">'+
+            (change?checked?'待绑定':'待解除':was?'已绑定':'未绑定')+'</span></label>';
+        }).join('') || '<p class="de-note">'+(all.length?'没有符合筛选条件的工作区。':'暂无工作区，请先在 DSH 中创建工作区。')+'</p>';
+        area.querySelectorAll('input').forEach((input,i)=>input.onchange=()=>{
+          const w=shown[i], key=linkKey(env.id,w.id);
+          if (input.checked===bound.has(w.id)) pendingLinks.delete(key);
+          else pendingLinks.set(key,{envId:env.id,envName:env.name,w,add:input.checked});
+          const y=area.scrollTop;
+          render(); area.scrollTop=y; area.querySelectorAll('input')[i]?.focus({preventScroll:true});
+          left(); footer();
+        });
+      }
+      query.oninput=render;
+      body.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{filter=i;render();area.scrollTop=0;});
+      render();
+    }
+    function filterEnvs() {
+      const options=visible();
+      if (currentEnv && options.includes(currentEnv) && !selected) { load(currentEnv); return; }
+      if (options.includes(selected)) left();
+      else load(currentEnv ? null : options[0]);
+    }
+    find('[data-env-search]').oninput=ev=>{envQuery=ev.target.value;filterEnvs();};
+    on(panel,'only',()=>{unboundOnly=!unboundOnly;filterEnvs();});
+    on(panel,'discard',()=>reviewLinks(true));
+    on(panel,'review',()=>reviewLinks());
+    if (linkErrors.length && pendingLinks.size) {
+      const error=document.createElement('div');
+      error.className='de-error-text'; error.setAttribute('role','alert');
+      error.dataset.linkError=''; error.textContent=linkErrors.join('；'); panel.prepend(error);
+    }
+    footer();
+    load(visible().includes(selected)?selected:visible()[0]);
+    find('.de-bind').inert=writingLinks;
   }
 
   const importUI = {
@@ -762,7 +874,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
   };
 
   // ==================== Page 1: 环境资产 (assets) ====================
-  function assets(picking = false) {
+  function assets() {
     clearCountdown();
     const ds = data();
     const envs = arr(ds.environments);
@@ -887,52 +999,8 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     }
 
     if (assetTab === 'workspaces') {
-      const targetEnv = currentEnv || matches(envs, workspaceEnvId) || envs[0] || null;
-      if (targetEnv) workspaceEnvId = targetEnv.id;
-      panel.innerHTML =
-        '<div class="de-box">' +
-          '<div class="de-section-head"><h2>环境列表</h2><input type="search" data-env-search placeholder="搜索环境名称" aria-label="搜索环境名称" value="' + e(envQuery) + '"></div>' +
-          '<div data-env-list style="margin-top:12px"></div>' +
-        '</div>' +
-        '<section class="de-box" data-ws-box></section>';
-
-      const fillEnvs = () => {
-        const counts = new Map();
-        for (const h of arr(ds.hosts)) counts.set(h.envId, (counts.get(h.envId) || 0) + 1);
-        const list = envs.filter(v => !envQuery.trim() || v.name.toLowerCase().includes(envQuery.trim().toLowerCase()));
-        const part = panel.querySelector('[data-env-list]');
-        part.innerHTML = table(
-          ['环境名称', '主机数', '可用来源插件', '已绑定工作区', '操作'],
-          list.map(env => {
-            const ws = ds.workspaceBindings?.[env.id] || [];
-            return [
-              '<strong>' + e(env.name) + '</strong>',
-              '<span class="de-tabular">' + e(counts.get(env.id) || 0) + '</span>',
-              e(arr(ds.providers).filter(p => arr(p.environmentIds).includes(env.id)).map(p => p.name || p.id).join('、') || '—'),
-              ws.length ? e(ws.slice(0, 2).map(w => w.name).join('、')) + (ws.length > 2 ? ' 等 ' + ws.length + ' 个' : '') : (ds.workspaceAvailable ? '尚未绑定' : '宿主未连接'),
-              '<div class="de-row-actions">' +
-                link('scope', env.id, '查看主机') +
-                link('ws', env.id, '管理绑定') +
-                link('edit', env.id, '改名') +
-                link('remove', env.id, '删除', 'de-destructive') +
-              '</div>'
-            ];
-          }),
-          envs.length ? '没有匹配的环境。' : '暂无环境，请先新增环境。'
-        );
-        rows(part, {
-          scope: id => { assetTab = 'hosts'; setScope?.(id); },
-          ws: id => { workspaceEnvId = id; assets(true); },
-          edit: id => environmentForm(matches(envs, id)),
-          remove: id => deleteAsset('environment', id)
-        });
-      };
-      fillEnvs();
-      panel.querySelector('[data-env-search]').oninput = ev => { envQuery = ev.target.value; fillEnvs(); };
-
-      const wsBox = panel.querySelector('[data-ws-box]');
-      if (targetEnv) environmentWorkspaces(wsBox, targetEnv, picking);
-      else wsBox.innerHTML = '<h2>绑定工作区</h2><p class="de-note">请先创建一个环境，再为其绑定工作区。</p>';
+      main.querySelector('.de-metrics').hidden = true;
+      environmentWorkspaces(panel, envs, currentEnv);
       return;
     }
 
@@ -1114,7 +1182,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       const levelText = { low: '低风险', high: '存在风险', unknown: '无法确定' }[a.riskReview.level] || '无法确定';
       details.push(['AI 风险评估', levelText + ' · ' + a.riskReview.reason]);
     }
-    if (req.startupNotice) details.push(['管理员切换', req.startupNotice]);
+    if (req.startupNotice) details.push(['执行说明', req.startupNotice]);
     if (a.kind === 'connect' && req.grantAccounts) details.push(['可接入账号', req.grantAccounts.join('、') || '账号已变更，请重新申请']);
     if (plan) details.push(['执行账号', a.expectedUser]);
     if (once) details.push(['当前账号', a.expectedUser || req.user || req.identityId], [switching ? '切换目标' : '执行账号', switching ? 'root' : a.expectedUser || req.user || req.identityId]);
