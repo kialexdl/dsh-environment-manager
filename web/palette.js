@@ -68,7 +68,7 @@ export function createCommandPalette({ root, getData, getScope, onNavigate, onOp
     for (const c of liveConnections) {
       const h = hostById(c.hostId);
       const title = (c.chatLabel || c.chatId || '对话') + ' · ' + (h?.name || c.hostName || c.hostId);
-      const sub = (c.user || c.identityId || '') + '@' + (h?.address || '') + ' · 共享连接';
+      const sub = (c.user || c.identityId || '') + '@' + (h?.address || '') + ' · 共享连接' + (h?.terminalType === 'vrp' ? ' · 华为 VRP' : '');
       if (!q || (title + ' ' + sub).toLowerCase().includes(q)) {
         connEntries.push({
           group: '活动连接',
@@ -81,7 +81,7 @@ export function createCommandPalette({ root, getData, getScope, onNavigate, onOp
     for (const t of liveTerminals) {
       const h = hostById(t.hostId);
       const title = (h?.name || t.hostName || t.hostId) + ' · ' + (t.user || t.identityId || '');
-      const sub = (h?.address || '') + ' · 人工终端';
+      const sub = (h?.address || '') + ' · 人工终端' + (h?.terminalType === 'vrp' ? ' · 华为 VRP' : '');
       if (!q || (title + ' ' + sub).toLowerCase().includes(q)) {
         connEntries.push({
           group: '活动连接',
@@ -97,7 +97,7 @@ export function createCommandPalette({ root, getData, getScope, onNavigate, onOp
     const scopedHosts = arr(ds.hosts).filter(h => !scope || h.envId === scope);
     const otherHosts = arr(ds.hosts).filter(h => scope && h.envId !== scope);
     for (const h of [...scopedHosts, ...otherHosts]) {
-      const sub = envName(h.envId) + ' · ' + h.address + ':' + h.port;
+      const sub = envName(h.envId) + ' · ' + h.address + ':' + h.port + (h.terminalType === 'vrp' ? ' · 华为 VRP 交换机' : '');
       if (!q || (h.name + ' ' + h.address + ' ' + sub).toLowerCase().includes(q)) {
         hostEntries.push({
           group: '环境主机',

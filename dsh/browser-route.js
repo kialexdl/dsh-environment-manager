@@ -86,6 +86,18 @@ export class HumanAnswers {
           return send(res,409,{error:'命令组确认与当前请求不匹配'});
         const wantsScope=Object.hasOwn(payload,'scope') || Object.hasOwn(payload,'includeRoot');
         const wantsRemember=Object.hasOwn(payload,'rememberCommand');
+        const keyboard=row.details.kind==='terminal_reply' && row.details.keyboard===true;
+        if(Object.hasOwn(payload,'keyboard')){
+          const valid=allow
+            ? payload.keyboard==='session' && row.details.allowSessionKeyboard===true
+            : payload.keyboard==='deny';
+          if(!keyboard || !valid || wantsScope || wantsRemember)
+            return send(res,409,{error:'键盘授权选项与本次申请不匹配'});
+          row.finish({allow,keyboard:payload.keyboard});
+          return send(res,200,{ok:true});
+        }
+        if(keyboard && (wantsScope || wantsRemember))
+          return send(res,409,{error:'键盘输入需要独立授权'});
         if (wantsScope && wantsRemember) {
           return send(res,409,{error:'不能同时选择免审范围和单命令会话复用'});
         }

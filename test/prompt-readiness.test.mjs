@@ -202,3 +202,34 @@ for(const ordinary of [false,true]){
     assert.equal(shell.private,false);
   });
 }
+
+test('both insert modes preserve partial input when a site changes modes or redirects stdout',
+  {skip:noPty,timeout:12000},async t=>{
+    for(const profile of [
+      "readonly PROMPT_COMMAND='set -o vi'; exec >/dev/null",
+      "set -o vi; PROMPT_COMMAND='set -o emacs'",
+      String.raw`site_reset() { builtin bind -r '\C-x\C-]'; }; PROMPT_COMMAND=site_reset`
+    ]){
+      const {shell,writes,screen}=await interactive(t,profile);
+      await shell.waitReady(2000);
+      const run=command=>shell.run(command,{verify(){},timeoutMs:1500});
+      const proof=await run("printf 'reply:%s\\n' ok >&2");
+      assert.equal(proof.stdout.trim(),'reply:ok',profile);
+      assert.equal((await run('false')).exitCode,1);
+      assert.deepEqual(writes.filter((_,i)=>i%2===0),['\x18\x1d','\x18\x1d']);
+      await shell.send('input','partial');
+      await assert.rejects(run('echo NOT_AUTHORIZED'),/尚未提交/);
+      assert.equal(shell.state,'editing');
+      assert.equal(writes.at(-1),'\x18\x1d');
+      assert.doesNotMatch(screen(),/bash_execute_unix_command|NOT_AUTHORIZED/);
+      await shell.send('input','\x03');
+    }
+  });
+
+test('a disabled line editor never receives the empty-line probe or the requested command',
+  {skip:noPty,timeout:5000},async t=>{
+    const {shell,writes}=await interactive(t,"PROMPT_COMMAND='set +o emacs'");
+    await assert.rejects(shell.waitReady(2000),/行编辑/);
+    assert.throws(()=>shell.run('never',{verify(){}}),/行编辑/);
+    assert.deepEqual(writes,[]);
+  });

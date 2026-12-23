@@ -27,6 +27,7 @@ test('owner and approved conversation use one foreground shell including cwd, va
           child.on('close',()=>this.stop());return {};
         }
         if(op==='resize' || op==='switch.end')return {};
+        if(op==='run.input' && body.action==='drainOwner')return null; // plain PTY without a guard
         if(op==='input'){child.stdin.write(Buffer.from(body.data,'base64'));return {};}
         throw Error(op);
       },stop(){if(this.closed)return;this.closed=true;child.kill();close('terminated');}};
@@ -39,10 +40,13 @@ test('owner and approved conversation use one foreground shell including cwd, va
     const journal=()=>Buffer.from(tx.read(a.id,0).data,'base64').toString();
     for(let i=0;i<80 && !journal().includes('custom ');i++)await wait(25);
     assert.match(journal(),/custom /);
-    const input=s=>tx.input(a.id,Buffer.from(s).toString('base64'));
+    const take=()=>tx.takeControl(a.id,{controlEpoch:tx.getShared(a.id).controlEpoch});
+    let control=await take();
+    const input=s=>tx.input(a.id,Buffer.from(s).toString('base64'),control.controlToken);
     const run=(cmd,opts={})=>tx.runShared(first.id,cmd,{verify,expectedUser:user,...opts});
     const ready=async()=>{for(let i=0;i<80;i++){if(tx.getShared(first.id).terminalState==='ready')return;await wait(25);}assert.fail('primary prompt missing');};
     await input('cd /var; shared_value=operator\r');await ready();
+    await tx.releaseControl(a.id,{controlToken:control.controlToken});
     assert.equal((await run('pwd')).stdout.trim(),'/var');
     assert.equal((await run('printf "%s\\n" "$shared_value"')).stdout.trim(),'operator');
     const preserved=tx.getShared(first.id),tty=(await run('tty')).stdout.trim();
@@ -51,16 +55,25 @@ test('owner and approved conversation use one foreground shell including cwd, va
     assert.equal((await run('cd /tmp')).cwd,'/tmp');
     assert.equal((await run('false')).exitCode,1);
     assert.equal((await run("printf first\\n\nprintf second")).stdout.includes('second'),true);
+    control=await take();
+    const before=tx.read(first.id,0,control.controlToken).cursor;
     await input('pwd; tty\r');await ready();
-    assert.match(Buffer.from(tx.read(first.id,0).data,'base64').toString(),/\/tmp/);
-    await input('printf editing');await assert.rejects(run('true'),/尚未发送/);
+    const screen=Buffer.from(tx.read(first.id,before,control.controlToken).data,'base64').toString();
+    assert.match(screen,/\/tmp/);assert.ok(screen.includes(tty));
+    await input('printf editing');
+    await assert.rejects(async()=>tx.releaseControl(a.id,{controlToken:control.controlToken}),/未提交/);
+    assert.equal(tx.getShared(a.id).controlMode,'manual');
+    await assert.rejects(run('true'),/尚未发送|接管/);
     await input('\x03');await ready();
+    await tx.releaseControl(a.id,{controlToken:control.controlToken});
     const active=run("printf 'foreground-%s\\n' started; sleep 6");
     const began=()=>Buffer.from(tx.read(first.id,0).data,'base64').includes('foreground-started');
     for(let i=0;i<200 && !began();i++)await wait(15);
     assert.equal(began(),true,'the long-running command must actually start before the operator interrupts it');
     await assert.rejects(run('true'),/尚未发送/);
+    control=await take();
     await input('\x03');assert.notEqual((await active).exitCode,0);
+    await tx.releaseControl(a.id,{controlToken:control.controlToken});
     assert.ok(tx.closeHuman(first.id));assert.throws(()=>tx.read(first.id),/不存在/);
     assert.equal((await tx.attachManaged(first.id)).id,first.id);
     assert.equal((await run('pwd')).stdout.trim(),'/tmp');
@@ -113,4 +126,42 @@ test('buffer check never writes into an already edited remote line, or settles a
   const first=sh.run('delayed',{verify:()=>{}});signal('check;1');prompt();await first;
   const next=sh.run('second',{verify:()=>{}});rejectLate(Error('old failure'));await wait(0);
   signal('check;1');prompt();assert.equal((await next).exitCode,0);
+});
+
+test('a split Bash keymap diagnostic or an unanswered check cannot submit, retry, or authorize a later line',async()=>{
+  for(const diagnostic of ['无法为命令找到键映射','cannot find keymap for command',null]){
+    const writes=[];
+    const shell=new SharedShell({write:async(op,{data})=>writes.push(Buffer.from(data,'base64').toString()),output:()=>{}});
+    const mark=value=>shell.consume(Buffer.concat([shell.prefix,Buffer.from(value+'\x07')]));
+    const prompt=(short=true)=>{
+      mark('0;0;cm9vdA==;Lw==;42');
+      mark(short?'readline;short':'readline');
+    };
+    prompt();
+    const code=diagnostic?'SSH_READLINE_KEYMAP':'SSH_READLINE_TIMEOUT';
+    const failed=assert.rejects(shell.run('never',{verify(){},timeoutMs:diagnostic?5000:15}),
+      error=>error.code===code && /命令未发送/.test(error.message));
+    if(diagnostic){
+      shell.consume(Buffer.from('bash: bash_exec'));
+      shell.consume(Buffer.from('ute_unix_command: '+diagnostic+'\r\n'));
+    }else await wait(35);
+    await failed;
+    assert.equal(shell.state,'untracked');
+    mark('check;1');
+    assert.throws(()=>shell.run('also never',{verify(){}}),{code});
+    assert.deepEqual(writes,['\x18\x1d']);
+    // An existing site hook can still use the legacy protocol. The next
+    // prompt selects its own key, even on return to a previously seen shell.
+    for(const short of [false,true]){
+      prompt(short);
+      const next=shell.run('true',{verify(){}});
+      assert.equal(writes.at(-1),short?'\x18\x1d':'\x1b[137;9~');
+      mark('check;1');
+      assert.equal(writes.at(-1),'true\r');
+      shell.consume(Buffer.from('bash_execute_unix_command: part of ordinary program output\r\n'));
+      prompt(short);
+      assert.equal((await next).exitCode,0);
+    }
+    shell.close();
+  }
 });

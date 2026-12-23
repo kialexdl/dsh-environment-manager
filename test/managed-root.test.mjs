@@ -37,7 +37,7 @@ for(const login of [false,true])for(const readonly of [false,true]){
     assert.equal((await readFile(join(home,'mode'),'utf8')).trim(),login?'login':'ordinary');
     assert.equal((await readFile(join(home,'first'),'utf8')).trim(),'shown');
     const output=run.stderr+run.stdout;
-    assert.ok(output.includes(sh.prefix.toString()+'readline\x07'));
+    assert.ok(output.includes(sh.prefix.toString()+'readline;short\x07'));
     assert.match(output,/;0;cm9vdA==;/);
   });
 }

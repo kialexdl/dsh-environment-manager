@@ -8,6 +8,7 @@ import test from 'node:test';
 import {EnvironmentService} from '../lib/service.mjs';
 import {SSHTransport} from '../lib/transport.mjs';
 import {localEndpoint} from './fixtures/loopback-shell.mjs';
+import {takeControl} from './fixtures/shared-owner.mjs';
 
 async function setup(t,backend,startup) {
   const dir=await mkdtemp(join(tmpdir(),'env-login-recovery-')),user=userInfo().username;
@@ -38,9 +39,11 @@ for(const backend of ['node','native']){
     const first=await read(0);
     assert.match(Buffer.from(first.data,'base64').toString(),/Login profile question/);
     const token='owner-input-private-probe';
-    await service.human('terminal.input',{id,data:Buffer.from(token+'\r').toString('base64')});
+    const owner=await takeControl(service,id);
+    await service.human('terminal.input',{...owner,data:Buffer.from(token+'\r').toString('base64')});
     const before=Date.now();
     while(Date.now()-before<5000 && service.transport.getShared(id).awaitingInitialPrompt)await delay(25);
+    await service.human('terminal.releaseControl',owner);
     const {result}=await service.ai(ctx,'run',{...target,command:'pwd'});
     assert.equal(result.connectionId,live.id);
     assert.equal(result.stdout.trim(),dir,'the timed-out cd must never have been sent');

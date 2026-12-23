@@ -8,6 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {EnvironmentService} from '../lib/service.mjs';
 import {SSHTransport} from '../lib/transport.mjs';
 import {localEndpoint} from './fixtures/loopback-shell.mjs';
+import {takeControl} from './fixtures/shared-owner.mjs';
 
 for(const backend of ['node','native']){
   test(backend+' native commands use the shared terminal verbatim, no injected input or retries',{timeout:30000},async t=>{
@@ -37,7 +38,7 @@ for(const backend of ['node','native']){
       }
       if(op==='input'){
         const line=Buffer.from(args.data,'base64').toString();
-        if(line!=='\x1b[137;9~')lines.push(line);
+        if(line!=='\x18\x1d')lines.push(line);
       }
       return write(op,args,...rest);
     };
@@ -74,8 +75,12 @@ for(const backend of ['node','native']){
     const inspect=await service.human('terminal.read',{id:view.id});
     assert.equal(inspect.task.mode,'native');
     assert.equal(inspect.task.canInput,false);
-    await service.human('terminal.input',{id:view.id,data:Buffer.from('manual\r').toString('base64')});
+    assert.equal(inspect.recentCommands.filter(c=>c.command===script).length,1,'unsent retry excluded');
+    assert.equal(inspect.recentCommands.at(-1).command,inspect.task.command);
+    const owner=await takeControl(service,view.id);
+    await service.human('terminal.input',{...owner,data:Buffer.from('manual\r').toString('base64')});
     for(let n=0;n<150 && row.sharedShell.state!=='ready';n++)await delay(20);
+    await service.human('terminal.releaseControl',owner);
     assert.equal((await run('echo "$choice"')).stdout.trim(),'manual');
     assert.equal(await readFile(join(home,'starts'),'utf8'),'once\n');
     assert.equal(opens,0);
@@ -85,9 +90,11 @@ for(const backend of ['node','native']){
     assert.equal(shell.foregroundShell?.user,userInfo().username,JSON.stringify(shell));
     assert.equal(shell.foregroundShell.ready,false);
     assert.equal(shell.canInput,false);
-    await service.human('terminal.input',{id:view.id,data:Buffer.from('exit\r').toString('base64')});
+    const nestedOwner=await takeControl(service,view.id);
+    await service.human('terminal.input',{...nestedOwner,data:Buffer.from('exit\r').toString('base64')});
     for(let n=0;n<150 && row.sharedShell.state!=='ready';n++)await delay(20);
     assert.equal(row.sharedShell.state,'ready');
+    await service.human('terminal.releaseControl',nestedOwner);
     const slow=await run('sleep 0.4; echo finished',{timeout:0});
     assert.equal(slow.reason,'timeout');
     const done=await call('terminal_state',{runId:slow.runId,timeout:3,expect_end_str:'not present'});
@@ -102,6 +109,10 @@ for(const backend of ['node','native']){
     const sent=lines.length;
     await assert.rejects(run('echo not-sent',{mode:'isolated'}),/未发送/);
     assert.equal(lines.length,sent);
+    const rejected=await service.human('terminal.read',{id:view.id});
+    assert.equal(rejected.task,null);
+    assert.doesNotMatch(JSON.stringify(rejected.recentCommands),/not-sent|manual|SSH_TTY|__dsh_/);
+    assert.equal(rejected.recentCommands.at(-1).command,'echo separate');
     assert.equal((await run('pwd')).stdout.trim(),'/tmp');
     assert.equal(opens,2);
   });

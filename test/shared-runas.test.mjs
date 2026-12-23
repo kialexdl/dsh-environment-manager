@@ -13,7 +13,7 @@ const pin='SHA256:'+'A'.repeat(43);
 async function fixture(t){
   const directory=await mkdtemp(join(tmpdir(),'shared-runas-'));
   const transport={
-    row:{id:'one',...target,user:'operator',effectiveUser:'operator',effectiveUid:1001,identityEpoch:1,inputEpoch:0,state:'open'},
+    row:{id:'one',...target,shared:true,user:'operator',effectiveUser:'operator',effectiveUid:1001,identityEpoch:1,inputEpoch:0,state:'open'},
     steps:[],listAI(){return [this.row];},listHuman(){return [this.row];},shutdown(){},invalidate(){},release(){},
     sharedTerminal(_t,_chat,verify){verify();return {...this.row};},getShared(){return {...this.row};},
     openElevation(id,_endpoint,profile,_size,{verify}={}){
@@ -23,6 +23,11 @@ async function fixture(t){
     },
     verifyRootReady(){return this.row.effectiveUser==='root' && this.row.effectiveUid===0;},
     elevationResult(){return {effectiveUid:this.row.effectiveUid,effectiveUser:this.row.effectiveUser};},
+    withControl(id,token,action){
+      assert.equal(id,this.row.id);
+      if(token!=='owner-ticket')throw new Error('只读窗口');
+      return action(this.row);
+    },
     sendElevation(id,ticket,_rev,getPassword){assert.equal(ticket,'private');assert.equal(getPassword(),'login-only');return {id,sent:true};},
     runShared(id,command,{expectedUser,identityEpoch,inputEpoch,verify}){
       verify();assert.equal(expectedUser,this.row.effectiveUser);assert.equal(identityEpoch,this.row.identityEpoch);assert.equal(inputEpoch,this.row.inputEpoch);
@@ -58,7 +63,8 @@ test('a configured switch is literal in the same terminal; turn-level approval n
   assert.equal(next.user,'root');assert.equal(approvals[1].expectedUser,'root');
   assert.deepEqual(approvals.map(p=>p.kind),['elevate','run']);
   tx.row.effectiveUser='operator';
-  await s.human('terminal.elevate.send',{id:'one',ticket:'private'});
+  await assert.rejects(s.human('terminal.elevate.send',{id:'one',ticket:'private'}),/只读窗口/);
+  await s.human('terminal.elevate.send',{id:'one',ticket:'private',controlToken:'owner-ticket'});
   assert.doesNotMatch(JSON.stringify([next,elevated,approvals,s.snapshot()]),/login-only|root-only/);
 });
 test('obsolete runAs and elevate arguments cannot execute a command under the wrong account',async t=>{

@@ -1,6 +1,6 @@
 {
   "name": "dsh-environment-manager",
-  "version": "0.1.12-rc.1",
+  "version": "0.1.12-rc.14",
   "description": "DSH 环境资产、按对话授权的多节点 SSH 共享终端",
   "type": "module",
   "main": "./dsh/host.js",

@@ -181,7 +181,7 @@ test('native host binds providers to scoped capabilities, rejects stale tool con
     assert.doesNotMatch(guidance,/runAs|env_elevate/);
     const onlyRun=hint({agent,scope:agent,toolSet:{view:()=>new Map([['env_run',run]])}});
     assert.match(onlyRun,/环境变量/);
-    assert.doesNotMatch(onlyRun,/env_switch_root|env_inventory|env_approve_plan/);
+    assert.doesNotMatch(onlyRun,/env_switch_root|env_inventory|env_approve_plan|env_interact|env_terminal_state|env_connect/);
     assert.equal(hint({agent,scope:agent,toolSet:{view:()=>new Map([['env_run',{name:'env_run'}]])}}),'');
     for(const commands of ['pwd',[],['pwd'],['pwd',{}],Array(13).fill('pwd')])
       await assert.rejects(plan.execute({hostId:'any',identityId:'login',commands},execution),/工具参数无效/);
@@ -301,6 +301,11 @@ test('0.3 registry keeps tools scoped and guidance pinned to the live step',asyn
   const context={scope:agent,agent,toolStep};
   assert.match(hint(context),/env_inventory/);
   assert.doesNotMatch(hint(context),/env_run|env_connect/);
+  const terminalHint=hint({...context,toolStep:{agent,declares:tool=>['env_terminal_state','env_interact'].includes(tool.name)}});
+  assert.match(terminalHint,/env_terminal_state/);
+  assert.match(terminalHint,/env_interact/);
+  assert.match(terminalHint,/"inputs":\[\{"text":"1"\},\{"key":"Enter"\}\]/);
+  assert.doesNotMatch(terminalHint,/env_run|env_connect|env_switch_root/);
   assert.equal(hint({...context,toolStep:{...toolStep,agent:other}}),'');
   replacement={...inventory};
   assert.equal(hint(context),'');

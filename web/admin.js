@@ -5,8 +5,17 @@ export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => 
 }[c]));
 
 const e = escapeHtml;
+export const keyboardNotice = '助手可通过按键修改文件或在程序中执行命令，命令黑白名单无法逐条检查。允许或禁止本连接后，仅对本对话的当前账号生效，断开连接或切换账号后失效。';
+export const keyboardAccessLabel = value =>
+  value === 'allowed' ? '已允许助手按键' : value === 'denied' ? '已禁止助手按键' : '';
+export const resetKeyboardLabel = value => value === 'allowed' ? '撤销键盘授权' : '解除键盘禁用';
+const keyboardResetNote = '下次助手发送按键时会重新申请授权。节点接入权限不变。';
 const arr = v => Array.isArray(v) ? v : [];
 const matches = (rows, id) => arr(rows).find(x => x.id === id);
+const terminalLabel = type => type === 'vrp' ? '华为 VRP' : 'Linux Bash';
+const vrpNotice = '连接授权后，用户视图下的普通 display 查询和常规单目标诊断（ping 连通性测试、tracert 路由跟踪）默认免逐条审批。诊断会主动发包。tracert 最大跳数超过 64 时需逐次人工审批。黑白名单和强制审批优先。启用独立风险评估时仅低风险免审。敏感查询需逐次人工审批。当前配置获批后返回原文，其他敏感查询仍脱敏。切换用户、粘贴已存密码和文件交换不可用。';
+const vrpRawNotice = '批准后，未脱敏的当前配置原文会发送给助手使用的模型并显示在共享终端。内容可能包含凭据、密文、描述和地址，并可能保存在对话历史中。本次批准不可复用。';
+const vrpRedactionNotice = '脱敏后，对话仍能看到设备地址和网络拓扑。';
 const label = (rows, id) => matches(rows, id)?.name || id || '—';
 const formValues = form => Object.fromEntries(new FormData(form).entries());
 const lines = v => String(v ?? '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
@@ -383,6 +392,16 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       return;
     }
     const existing = arr(h?.identities);
+    const initialType = h?.terminalType || 'bash';
+    const sourceType = h?.sourceTerminalType || initialType;
+    const choice = fromProvider && !h.sourceTerminalType ? 'source' : initialType;
+    const terminalTypes = [['bash', terminalLabel('bash')], ['vrp', '华为 VRP（交换机）']];
+    if (fromProvider) terminalTypes.unshift(['source', '跟随来源（' + terminalLabel(sourceType) + '）']);
+    const resolvedType = value => value === 'source' ? sourceType : value;
+    const terminalField = field('终端类型', select('terminalType', terminalTypes, choice),
+      fromProvider ? '选择具体类型可在本地覆盖来源设置，重新导入时仍然保留。' : '') +
+      '<p class="de-note" data-vrp-info hidden>' + vrpNotice + '</p>' +
+      '<p class="de-state-warn" data-terminal-change hidden>更改终端类型会断开现有连接，原有的对话授权将失效。</p>';
     const details = fromProvider
       ? '<p><strong>' + e(h.name) + '</strong> · <code>' + e(h.address) + ':' + e(h.port) + '</code></p>'
       : field('主机名称', input('name', h?.name, 'required autocomplete="off"')) +
@@ -398,7 +417,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     const defaultCommand = user => 'su - ' + (user || 'root');
     const initialCommand = elevation?.command === defaultCommand(elevation?.user) ? '' : elevation?.command || '';
     const elevationFields =
-      '<div class="de-section-head"><label class="de-check-row"><input type="checkbox" name="useElevation"' + (elevation ? ' checked' : '') + '> 登录后切换用户</label></div>' +
+      '<div class="de-section-head" data-elevation-toggle><label class="de-check-row"><input type="checkbox" name="useElevation"' + (elevation ? ' checked' : '') + '> 登录后切换用户</label></div>' +
       '<small class="de-note" data-elevation-binding hidden></small>' +
       '<div data-elevation-fields class="de-box" hidden><div class="de-grid">' +
         field('切换到的用户', input('elevationUser', elevation?.user || 'root', 'required autocomplete="off" spellcheck="false"')) +
@@ -416,12 +435,13 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       '<small class="de-note" data-sudo-password hidden>如果 sudo 提示输入登录账号的密码，请选择「当前登录账号密码」。</small>' +
       '<small class="de-note" data-elevation-change hidden>更换目标用户或命令后，请重新填写切换密码，或在终端手动输入。</small></div>';
 
-    const lead = details + '<div class="de-section-head"><h3>登录账号</h3>' + (fromProvider ? '' : action('add-login', '添加账号', 'de-sm')) + '</div><div data-logins></div>' + elevationFields;
+    const lead = details + terminalField + '<div class="de-section-head"><h3>登录账号</h3>' + (fromProvider ? '' : action('add-login', '添加账号', 'de-sm')) + '</div><div data-logins></div>' + elevationFields;
     const accounts = new Map();
     let seq = 0;
 
     const body = bindForm(fromProvider ? '主机登录设置' : h ? '编辑主机' : '新增主机', lead, fromProvider ? '保存登录设置' : '保存主机', async (v, form) => {
       const identities = [];
+      let loginsChanged = false;
       let defaultIdentityId = '';
       for (const row of form.querySelectorAll('[data-login-row]')) {
         const { id, original } = accounts.get(row);
@@ -432,6 +452,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
         if (!original && !user && !password && !shared) continue;
         if (!user) throw Error('请填写登录用户名。');
         const identity = { id, user, authMode };
+        if (password || authMode !== (original?.authMode || 'shared')) loginsChanged = true;
         if (authMode === 'hostPassword') {
           if (!password && original?.authMode !== 'hostPassword') throw Error('请填写 ' + user + ' 的主机密码。');
           if (password) identity.password = password;
@@ -442,7 +463,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
         if (row.querySelector('[data-default]')?.checked) defaultIdentityId = id;
       }
       const record = fromProvider
-        ? { id: h.id, identities }
+        ? { id: h.id, ...(loginsChanged ? { identities } : {}) }
         : {
           ...(h ? { id: h.id } : {}),
           name: v.name.trim(),
@@ -453,6 +474,9 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
           identities,
           defaultIdentityId: defaultIdentityId || identities[0]?.id || ''
         };
+      if (!fromProvider || v.terminalType !== choice) {
+        record.terminalType = v.terminalType === 'source' ? null : v.terminalType;
+      }
       if (v.useElevation) {
         const user = v.elevationUser.trim();
         const command = v.elevationCommand.trim();
@@ -465,7 +489,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
           if (v.elevationPassword) record.elevation.password = v.elevationPassword;
           if (v.clearElevationPassword) record.elevation.clearPassword = true;
         }
-      } else if (elevation) {
+      } else if (elevation && resolvedType(v.terminalType) !== 'vrp') {
         record.elevation = null;
       }
       await api('host.put', { host: record });
@@ -476,12 +500,18 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     const controls = body.querySelector('form').elements;
     const section = body.querySelector('[data-elevation-fields]');
     function syncElevation() {
+      const vrp = resolvedType(controls.terminalType.value) === 'vrp';
+      body.querySelector('[data-vrp-info]').hidden = !vrp;
+      body.querySelector('[data-terminal-change]').hidden = !h || resolvedType(controls.terminalType.value) === initialType;
       const rebound = !!h && !fromProvider && (controls.address.value.trim() !== h.address || Number(controls.port.value) !== h.port || controls.envId.value !== h.envId);
+      const restoreBash = initialType === 'vrp' && !vrp;
       const bindingNotice = body.querySelector('[data-elevation-binding]');
-      bindingNotice.hidden = !rebound;
-      if (rebound) bindingNotice.textContent = elevation ? '保存新目标后会清除原切换设置，请在新目标上重新配置。' : '请先保存新的主机地址或环境，再配置切换用户。';
-      controls.useElevation.disabled = rebound;
-      const enabled = controls.useElevation.checked && !rebound;
+      bindingNotice.hidden = vrp || !(rebound || restoreBash);
+      if (restoreBash) bindingNotice.textContent = '保存后可重新查看并编辑 Linux 用户切换配置。';
+      else if (rebound) bindingNotice.textContent = elevation ? '保存新目标后会清除原切换设置，请在新目标上重新配置。' : '请先保存新的主机地址或环境，再配置切换用户。';
+      body.querySelector('[data-elevation-toggle]').hidden = vrp || restoreBash;
+      controls.useElevation.disabled = vrp || restoreBash || rebound;
+      const enabled = controls.useElevation.checked && !controls.useElevation.disabled;
       const user = controls.elevationUser.value.trim();
       section.hidden = !enabled;
       for (const el of section.querySelectorAll('input,select')) el.disabled = !enabled;
@@ -494,7 +524,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       body.querySelector('[data-elevation-change]').hidden = !changed || !elevation.hasPassword;
       controls.elevationPassword.placeholder = elevation?.hasPassword && !changed ? '已保存，留空保留' : '可在终端手动输入';
     }
-    controls.useElevation.onchange = controls.elevationUser.oninput = controls.elevationCommand.oninput = controls.elevationWaitFor.oninput = syncElevation;
+    controls.terminalType.onchange = controls.useElevation.onchange = controls.elevationUser.oninput = controls.elevationCommand.oninput = controls.elevationWaitFor.oninput = syncElevation;
     if (controls.clearElevationPassword) controls.clearElevationPassword.onchange = syncElevation;
     if (h && !fromProvider) controls.address.oninput = controls.port.oninput = controls.envId.onchange = syncElevation;
     syncElevation();
@@ -548,7 +578,6 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     existing.forEach((v, i) => addLogin(v, v.id === h.defaultIdentityId || (!h.defaultIdentityId && i === 0)));
     if (fromProvider && !existing.length) {
       group.textContent = '来源尚未提供登录账号。请先在来源插件中配置账号。';
-      body.querySelector('[type=submit]').disabled = true;
     }
     if (!fromProvider) on(body, 'add-login', () => addLogin(null, !group.children.length));
     if (!h) addLogin(null, true);
@@ -580,10 +609,12 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
         '<dt>所属环境</dt><dd>' + e(label(ds.environments, h.envId)) + '</dd>' +
         '<dt>地址端口</dt><dd><code>' + e(h.address) + ':' + e(h.port) + '</code></dd>' +
         '<dt>类型与来源</dt><dd>' + e(h.kind === 'physical' ? '物理机' : '虚拟机') + ' · ' + e(!h.source || h.source === 'manual' ? '手工维护' : label(ds.providers, h.source)) + '</dd>' +
+        '<dt>终端类型</dt><dd>' + terminalLabel(h.terminalType) + (h.sourceTerminalType ? ' · 本地指定' : '') +
+          (h.terminalType === 'vrp' ? '<small class="de-note"> ' + vrpNotice + '</small>' : '') + '</dd>' +
         '<dt>连接状态</dt><dd><span class="' + st.cls + '">' + e(st.text) + '</span></dd>' +
         '<dt>主机指纹</dt><dd><code>' + e(h.hostKey || '尚未保存') + '</code></dd>' +
         '<dt>对话授权模式</dt><dd>' + e(modes[mode] || mode) + ' · 已授权 ' + e(grants.length) + ' 项 · 活跃连接 ' + e(liveConns.length + liveTerms.length) + ' 个</dd>' +
-        (h.elevation ? '<dt>切换身份配置</dt><dd><code>' + e(h.elevation.command || ('su - ' + h.elevation.user)) + '</code> → ' + e(h.elevation.user) + '</dd>' : '') +
+        (h.terminalType !== 'vrp' && h.elevation ? '<dt>切换身份配置</dt><dd><code>' + e(h.elevation.command || ('su - ' + h.elevation.user)) + '</code> → ' + e(h.elevation.user) + '</dd>' : '') +
         (ws.length ? '<dt>绑定工作区</dt><dd>' + e(ws.map(w => w.name).join('、')) + '</dd>' : '') +
       '</dl>' +
       '<hr class="de-sep"><h3>登录账号</h3>' + identitiesHtml +
@@ -918,7 +949,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     if (assetTab === 'hosts') {
       panel.innerHTML =
         '<div class="de-filter">' +
-          '<input data-search type="search" placeholder="搜索主机名称、地址、环境或来源" aria-label="搜索主机" value="' + e(hostQuery) + '">' +
+          '<input data-search type="search" placeholder="搜索名称、地址、环境、来源或终端类型" aria-label="搜索主机" value="' + e(hostQuery) + '">' +
           select('stateFilter', [['all', '全部状态'], ['ready', '已核验可连'], ['attention', '待核验或配置'], ['manual', '仅手工维护'], ['provider', '仅来源导入']], hostStateFilter, 'aria-label="按状态筛选"') +
           (currentEnv ? action('env-edit', '改名此环境', 'de-sm') + action('env-delete', '删除此环境', 'de-danger de-sm') : '') +
         '</div>' +
@@ -938,7 +969,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
           if (hostStateFilter === 'manual' && h.source && h.source !== 'manual') return false;
           if (hostStateFilter === 'provider' && (!h.source || h.source === 'manual')) return false;
           if (!q) return true;
-          const hay = [h.name, h.address, String(h.port), label(envs, h.envId), !h.source || h.source === 'manual' ? '手工维护' : label(ds.providers, h.source)].join(' ').toLowerCase();
+          const hay = [h.name, h.address, String(h.port), terminalLabel(h.terminalType), h.terminalType === 'vrp' ? '交换机' : '', label(envs, h.envId), !h.source || h.source === 'manual' ? '手工维护' : label(ds.providers, h.source)].join(' ').toLowerCase();
           return hay.includes(q);
         });
         const part = panel.querySelector('[data-host-table]');
@@ -952,7 +983,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
               '<strong>' + e(h.name) + '</strong><small>' + e(srcLabel) + ' · ' + e(arr(h.identities).length) + ' 个账号</small>',
               '<code>' + e(h.address) + ':' + e(h.port) + '</code>',
               e(label(envs, h.envId)),
-              h.kind === 'physical' ? '物理机' : '虚拟机',
+              (h.kind === 'physical' ? '物理机' : '虚拟机') + '<small>' + terminalLabel(h.terminalType) + '</small>',
               '<span class="' + st.cls + '">' + e(st.text) + '</span>',
               '<div class="de-row-actions">' +
                 (ready ? link('login', h.id, '连接') : '') +
@@ -1073,13 +1104,15 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     const online = g => arr(ds.connections).some(c => c.hostId === id && (c.chatId || c.chat) === (g.chatId || g.chat) && c.identityId === g.identityId && c.state !== 'closed' && c.online !== false);
 
     const scopeList = (items, key) => items.map((g, i) => {
-      const hasScope = key !== 'restore' && g.taskScope?.kind === 'configured-commands';
+      const hasScope = h.terminalType !== 'vrp' && key !== 'restore' && g.taskScope?.kind === 'configured-commands';
       const remembered = key !== 'restore' ? Number(g.approvedCommands || 0) : 0;
-      const scopeLabel = hasScope ? '按配置免审' + (g.taskScope.includeRoot ? '（含管理员）' : '') : '仅节点接入';
-      const meta = [scopeLabel, remembered ? '已记 ' + remembered + ' 条命令' : '', online(g) ? '在线' : '未连接'].filter(Boolean).join(' · ');
+      const keyboard = h.terminalType !== 'vrp' && key !== 'restore' && keyboardAccessLabel(g.keyboardAccess);
+      const scopeLabel = hasScope ? '按配置免审' + (g.taskScope.includeRoot ? '（含管理员）' : '') : keyboard ? '已接入节点' : '仅节点接入';
+      const meta = [scopeLabel, keyboard, remembered ? '已记 ' + remembered + ' 条命令' : '', online(g) ? '在线' : '未连接'].filter(Boolean).join(' · ');
       return '<li><div><strong>' + e(chatName(g)) + '</strong><small>' + e(g.user || g.identityId) + ' · ' + (key === 'restore' ? '已撤销' : e(meta)) + '</small></div>' +
         '<div class="de-row-actions">' +
           (hasScope ? link('revokeScope', i, '撤销配置免审') : '') +
+          (keyboard ? link('revokeKeyboard', i, resetKeyboardLabel(g.keyboardAccess)) : '') +
           (remembered ? link('revokeCommands', i, '撤销已记命令') : '') +
           (key === 'restore' && mode === 'deny' ? '' : link(key, i, key === 'restore' ? '恢复节点接入' : '撤销节点接入', key === 'restore' ? '' : 'de-destructive')) +
         '</div></li>';
@@ -1087,6 +1120,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
 
     const body = dialog('节点授权',
       '<p class="de-node-top"><strong>' + e(h.name) + '</strong> · ' + e(label(ds.environments, h.envId)) + ' · <code>' + e(h.address) + '</code></p>' +
+      (h.terminalType === 'vrp' ? '<p class="de-note">华为 VRP · ' + vrpNotice + '</p>' : '') +
       '<h3>对话访问方式</h3><div class="de-rule">' +
         Object.entries(modes).map(([k, t]) => '<label class="de-mode"><input type="radio" name="mode" value="' + k + '"' + (mode === k ? ' checked' : '') + '><span><strong>' + t + '</strong><small>' + modesInfo[k] + '</small></span></label>').join('') +
       '</div><div data-change hidden><p class="de-note" data-impact></p>' + action('save', '确认更改', 'de-primary') + '</div><hr class="de-sep">' +
@@ -1117,11 +1151,12 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     });
     const grantChange = (method, row) => {
       if (!row) throw Error('该授权已发生变化，请重新打开节点授权');
-      const caption = { restore: '恢复节点接入', revoke: '撤销节点接入', revokeScope: '撤销配置免审', revokeCommands: '撤销已记命令' }[method];
+      const caption = { restore: '恢复节点接入', revoke: '撤销节点接入', revokeScope: '撤销配置免审', revokeCommands: '撤销已记命令', revokeKeyboard: resetKeyboardLabel(row.keyboardAccess) }[method];
       const impact = {
         restore: '该对话将重新获得此账号的接入权限。',
         revoke: '撤销此账号的接入、免审与已记命令授权，并断开连接。',
         revokeScope: '撤销该对话在此账号上的免审授权。节点接入许可继续有效。',
+        revokeKeyboard: keyboardResetNote,
         revokeCommands: '撤销该对话在此账号上记住的单命令复用审批，后续再次执行需重新确认。'
       }[method];
       confirm(caption, chatName(row) + ' · ' + (row.user || row.identityId) + '@' + h.name + '。' + impact, caption, async () => {
@@ -1134,6 +1169,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     rows(body, {
       revoke: n => grantChange('revoke', grants[Number(n)]),
       revokeScope: n => grantChange('revokeScope', grants[Number(n)]),
+      revokeKeyboard: n => grantChange('revokeKeyboard', grants[Number(n)]),
       revokeCommands: n => grantChange('revokeCommands', grants[Number(n)]),
       restore: n => grantChange('restore', except[Number(n)]),
       decide: key => requestForm(arr(ds.pending).find(r => r.id === key))
@@ -1150,10 +1186,11 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
   }
 
   function requestTitle(a) {
+    if (a.kind === 'terminal_reply' && a.keyboard === true) return '向前台程序发送这组按键？';
     if (a.kind === 'terminal_reply') return '向当前程序发送这次应答？';
     if (a.kind === 'command_plan') return '允许执行此命令组？';
     if (a.kind === 'elevate' || a.kind === 'switch_root') return '允许在共享终端切换用户？';
-    if (a.kind === 'run') return '允许在共享终端执行？';
+    if (a.kind === 'run') return a.rawConfiguration ? '允许返回当前配置原文？' : '允许在共享终端执行？';
     return '允许对话接入节点？';
   }
 
@@ -1164,10 +1201,15 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     const switching = a.kind === 'elevate' || a.kind === 'switch_root';
     const plan = a.kind === 'command_plan';
     const inputKind = a.kind === 'terminal_reply';
+    const isKeyboard = inputKind && a.keyboard === true;
+    const canAllowKeyboard = isKeyboard && a.allowSessionKeyboard === true;
     const once = a.kind === 'run' || switching || inputKind;
-    const canRemember = a.kind === 'run' && (req.allowSessionRemember === true || a.allowSessionRemember === true);
     const proposal = req.scopeOffer || a.scopeOffer;
-    const offer = proposal?.kind === 'configured-commands' ? proposal : null;
+    const vrp = a.terminalType === 'vrp' || h?.terminalType === 'vrp';
+    const raw = vrp && (a.rawConfiguration === true || req.rawConfiguration === true);
+    const sensitive = raw || (vrp && (a.redacted === true || req.redacted === true));
+    const canRemember = !sensitive && a.kind === 'run' && (req.allowSessionRemember === true || a.allowSessionRemember === true);
+    const offer = !vrp && !isKeyboard && proposal?.kind === 'configured-commands' ? proposal : null;
     const needsRoot = switching || (a.expectedUser === 'root' && req.user !== 'root');
     const rootOption = !!(offer?.rootRevision && offer.rootCommand);
 
@@ -1177,6 +1219,8 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       ['目标节点', (h?.name || req.hostId) + ' · ' + (h?.address || '')],
       ['登录账号', req.user || req.identityId]
     ];
+    if (vrp) details.push(['终端类型', '华为 VRP']);
+    if (vrp && a.view) details.push(['设备视图', a.view]);
     if (a.approvalReason) details.push(['强制审批原因', a.approvalReason]);
     if (a.riskReview) {
       const levelText = { low: '低风险', high: '存在风险', unknown: '无法确定' }[a.riskReview.level] || '无法确定';
@@ -1185,8 +1229,9 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     if (req.startupNotice) details.push(['执行说明', req.startupNotice]);
     if (a.kind === 'connect' && req.grantAccounts) details.push(['可接入账号', req.grantAccounts.join('、') || '账号已变更，请重新申请']);
     if (plan) details.push(['执行账号', a.expectedUser]);
-    if (once) details.push(['当前账号', a.expectedUser || req.user || req.identityId], [switching ? '切换目标' : '执行账号', switching ? 'root' : a.expectedUser || req.user || req.identityId]);
-    if (inputKind) details.push(['当前提示', a.prompt], ['拟发送应答', a.replyLabel]);
+    if (isKeyboard) details.push(['当前账号', a.expectedUser], ['启动命令', a.command], ['前台程序', a.program || '已核验'], ['最近输出', a.prompt || '暂无可见输出']);
+    else if (once) details.push(['当前账号', a.expectedUser || req.user || req.identityId], [switching ? '切换目标' : '执行账号', switching ? 'root' : a.expectedUser || req.user || req.identityId]);
+    if (inputKind && !isKeyboard) details.push(['当前提示', a.prompt], ['拟发送应答', a.replyLabel]);
     if (offer) details.push(['免审规则文件', offer.configFile]);
     if (offer?.allCommands) details.push(['免审范围', offer.openAll ? '含 ALL：全部命令与应答（未排除项）' : '含 ALL：仅可静态核对的命令']);
     if (a.switchCommand) details.push(['前置切换命令', a.switchCommand]);
@@ -1198,14 +1243,14 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
         ? '当前文件包含 ALL，仅覆盖可静态核对的命令。'
         : '';
 
-    const guidance = offer
+    const guidance = raw ? vrpRawNotice : sensitive ? vrpRedactionNotice + '请核对命令范围和影响，仅批准本次操作。' : isKeyboard ? keyboardNotice : offer
       ? '按配置授权后，本对话中匹配文件规则的命令免逐条审批。' + scopeHint + '黑白名单和强制审批规则仍生效，可在「治理与配置 → 命令策略」核对文件位置。'
       : canRemember
-        ? '选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。'
+        ? vrp ? '选择「本会话允许此命令」后，仅能在此连接和用户视图中复用相同查询。接管或重连后需重新授权。' : '选择「本会话允许此命令」后，本对话在同一账号下再次执行完全相同的命令可直接复用此次审批结论。'
         : a.approvalReason
           ? '该命令命中强制人工审批规则，仅支持逐次放行，不可在本会话记住或复用历史结论。'
           : a.kind === 'connect'
-            ? '本次授权允许该对话连接并请求执行命令。'
+            ? (vrp ? vrpNotice : '本次授权允许该对话连接并请求执行命令。')
             : '';
 
     container.innerHTML =
@@ -1213,14 +1258,17 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
         (req.expiresAt ? '<span class="de-state-warn de-tabular" data-countdown="' + e(req.expiresAt) + '">剩余 ' + e(countdownText(req.expiresAt)) + '</span>' : '') + '</div>') +
       '<dl class="de-kv">' + details.map(([t, v]) => '<dt>' + e(t) + '</dt><dd>' + e(v) + '</dd>').join('') + '</dl>' +
       (plan ? '<ol aria-label="待授权的命令">' + arr(a.commands).map(command => '<li><pre class="de-code-block de-exact-command">' + e(command) + '</pre></li>').join('') + '</ol><p class="de-note">批准后 5 分钟内，本对话可在此终端按顺序各执行一次。</p>' : '') +
-      (once ? '<pre class="de-code-block de-exact-command">' + e(showRequestAction(req)) + '</pre>' : '') +
+      (isKeyboard ? '<strong>拟发送按键</strong><pre class="de-code-block de-exact-command">' + e(a.replyLabel) + '</pre>'
+        : once ? '<pre class="de-code-block de-exact-command">' + e(showRequestAction(req)) + '</pre>' : '') +
       (rootOption ? '<label class="de-mode"><input name="includeRoot" type="checkbox"><span>允许切换到管理员，并以该身份使用免审规则（' + e(offer.rootCommand) + '）</span></label>' : '') +
-      (guidance ? '<p class="de-note">' + e(guidance) + '</p>' : '') +
+      (guidance ? '<p class="' + (raw ? 'de-state-warn' : 'de-note') + '">' + e(guidance) + '</p>' : '') +
       '<p class="de-error-text" role="alert" hidden></p>' +
       '<div class="de-form-foot">' +
         (inDialog ? action('later', '稍后处理') : '') +
-        action('no', '拒绝', 'de-danger') +
-        action('yes', inputKind ? '发送本次应答' : plan ? '允许此命令组' : switching ? '仅允许本次切换' : once ? '仅允许本次执行' : offer ? '仅允许接入节点' : '允许此对话接入', (offer || canRemember) ? '' : 'de-primary') +
+        (isKeyboard ? action('denyKeyboard', '本连接禁止助手按键') : '') +
+        action('no', isKeyboard ? '拒绝本次' : '拒绝', 'de-danger') +
+        (canAllowKeyboard ? action('allowKeyboard', '本连接允许助手按键') : '') +
+        action('yes', isKeyboard ? '仅发送本次按键' : inputKind ? '发送本次应答' : plan ? '允许此命令组' : switching ? '仅允许本次切换' : raw ? '仅本次返回原文' : once ? '仅允许本次执行' : offer ? '仅允许接入节点' : '允许此对话接入', (offer || canRemember) ? '' : 'de-primary') +
         (canRemember ? action('remember', '本会话允许此命令', offer ? '' : 'de-primary') : '') +
         (offer ? action('scope', '按配置免审', 'de-primary') : '') +
       '</div>';
@@ -1238,7 +1286,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     if (rootBox) rootBox.onchange = updateScope;
     updateScope();
 
-    const decide = async (allow, { scopeChoice = false, rememberCommand = false } = {}) => {
+    const decide = async (allow, { scopeChoice = false, rememberCommand = false, keyboard } = {}) => {
       if (plan && allow && arr(a.commands).length < 2) throw Error('命令组不完整，请刷新页面。');
       const includeRoot = !!rootBox?.checked;
       const buttons = Array.from(container.querySelectorAll('button'));
@@ -1251,10 +1299,11 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
           allow,
           ...(plan && allow ? { reviewedPlan: true } : {}),
           ...(scopeChoice ? { scope: offer.kind, includeRoot } : {}),
+          ...(keyboard ? { keyboard } : {}),
           ...(rememberCommand ? { rememberCommand: true } : {})
         });
         if (decision.status !== (allow ? 'approved' : 'rejected')) throw Error('这项请求已处理或失效，请刷新查看。');
-        const msg = scopeChoice
+        const msg = keyboard ? (allow ? '本连接已允许助手按键' : '本连接已禁止助手按键') : scopeChoice
           ? '已授权本对话按配置免审'
           : rememberCommand
             ? '已允许并记住本会话复用此命令'
@@ -1274,6 +1323,8 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
 
     on(container, 'yes', () => decide(true));
     on(container, 'no', () => decide(false));
+    if (isKeyboard) on(container, 'denyKeyboard', () => decide(false, { keyboard: 'deny' }));
+    if (canAllowKeyboard) on(container, 'allowKeyboard', () => decide(true, { keyboard: 'session' }));
     if (canRemember) on(container, 'remember', () => decide(true, { rememberCommand: true }));
     if (scopeButton) on(container, 'scope', () => decide(true, { scopeChoice: true }));
   }
@@ -1311,6 +1362,14 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     const grantsList = arr(ds.grants).filter(g => inScope(g.hostId));
     const exceptionsList = arr(ds.exceptions).filter(g => inScope(g.hostId));
     const connectionsList = arr(ds.connections).filter(c => inScope(c.hostId));
+    const resetKeyboard = g => {
+      if (!g || !keyboardAccessLabel(g.keyboardAccess)) return;
+      const caption = resetKeyboardLabel(g.keyboardAccess);
+      confirm(caption, chatName(g) + ' · ' + (g.user || g.identityId) + '@' + (host(g.hostId)?.name || g.hostId) + '。' + keyboardResetNote, caption, async () => {
+        await api('access.revokeKeyboard', targetBody(g));
+        await saved('键盘权限已恢复为询问');
+      });
+    };
     const humansList = arr(ds.terminals).filter(t => !t.managedConnectionId && !t.shared && inScope(t.hostId));
     const liveConnCount = connectionsList.filter(c => c.state !== 'closed' && c.online !== false).length +
       humansList.filter(t => t.state !== 'closed' && t.online !== false && !t.closed).length;
@@ -1355,6 +1414,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
                 '</div>' +
                 '<div class="de-approval-item-cmd">' + e(showRequestAction(r)) + '</div>' +
                 '<div class="de-approval-item-meta">' + e(r.user || r.identityId) + '@' + e(h?.name || r.hostId) +
+                  (r.action?.keyboard ? ' · 键盘输入' : '') +
                   (r.action?.approvalReason ? ' · 强制审批' : r.allowSessionRemember ? ' · 可本会话复用' : '') +
                 '</div>' +
               '</button>';
@@ -1393,17 +1453,20 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
         gt.innerHTML = table(
           ['对话', '节点与账号', '权限范围', '已记单命令', '状态', '操作'],
           filtered.map((g, i) => {
-            const hasScope = g.taskScope?.kind === 'configured-commands';
+            const vrp = host(g.hostId)?.terminalType === 'vrp';
+            const hasScope = !vrp && g.taskScope?.kind === 'configured-commands';
             const remembered = Number(g.approvedCommands || 0);
-            const scopeText = hasScope ? '按配置免审' + (g.taskScope.includeRoot ? '（含管理员）' : '') : '仅节点接入';
+            const keyboard = !vrp && keyboardAccessLabel(g.keyboardAccess);
+            const scopeText = hasScope ? '按配置免审' + (g.taskScope.includeRoot ? '（含管理员）' : '') : keyboard ? '已接入节点' : '仅节点接入';
             return [
               '<strong>' + e(chatName(g)) + '</strong>',
               e(g.user || g.identityId) + '@' + e(host(g.hostId)?.name || g.hostId),
-              e(scopeText),
+              e(scopeText) + (keyboard ? '<br>' + e(keyboard) : ''),
               remembered ? '<span class="de-tabular">' + remembered + ' 条</span>' : '<span class="de-dim">0</span>',
               online(g) ? '<span class="de-state-ok">在线</span>' : '<span class="de-state-muted">离线</span>',
               '<div class="de-row-actions">' +
                 (hasScope ? link('revokeScope', i, '撤销免审') : '') +
+                (keyboard ? link('revokeKeyboard', i, resetKeyboardLabel(g.keyboardAccess)) : '') +
                 (remembered ? link('revokeCommands', i, '撤销已记命令') : '') +
                 link('node', g.hostId, '节点授权') +
                 link('revoke', i, '撤销接入', 'de-destructive') +
@@ -1430,6 +1493,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
               await saved('已撤销配置免审');
             });
           },
+          revokeKeyboard: n => resetKeyboard(filtered[Number(n)]),
           revokeCommands: n => {
             const g = filtered[Number(n)];
             if (!g) return;
@@ -1473,9 +1537,11 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       ? '已断开'
       : c.state === 'connecting'
         ? '连接中'
-        : c.awaitingInitialPrompt
-          ? '等待登录提示符'
-          : ({ editing: '人工输入中', busy: '执行中', private: '认证中', starting: '正在初始化' }[c.terminalState] || '已连接');
+        : c.controlMode === 'manual'
+          ? '人工接管'
+          : c.awaitingInitialPrompt
+            ? '等待登录提示符'
+            : ({ editing: '输入未完成', busy: '执行中', private: '认证中', starting: '正在初始化' }[c.terminalState] || '已连接');
 
     panel.innerHTML =
       '<div class="de-section-head" style="margin-bottom:10px"><h2>对话共享连接</h2></div>' +
@@ -1486,20 +1552,30 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     on(panel, 'open-term', () => go('terminal'));
 
     const aiBox = panel.querySelector('[data-ai-conns]');
+    const connectionGrants = connectionsList.map(c => grantsList.find(g =>
+      (c.chatId || c.chat) === (g.chatId || g.chat) && c.hostId === g.hostId && c.identityId === g.identityId));
     aiBox.innerHTML = table(
       ['对话', '目标节点', '当前执行账号', '状态', '操作'],
       connectionsList.map((c, i) => {
         const id = c.connectionId || c.id;
         const connected = c.state !== 'closed' && c.state !== 'connecting' && c.online !== false;
+        const vrp = c.terminalType === 'vrp' || host(c.hostId)?.terminalType === 'vrp';
+        const access = connected && !vrp && connectionGrants[i]?.keyboardAccess;
+        const keyboard = keyboardAccessLabel(access);
         return [
           '<strong>' + e(chatName(c)) + '</strong>',
           e(c.user || c.identityId) + '@' + e(host(c.hostId)?.name || c.hostName || c.hostId),
-          '<code>' + e(c.effectiveUser || '待核验') + '</code>',
-          '<span class="' + (connected ? 'de-state-ok' : 'de-state-muted') + '">' + e(stateName(c)) + '</span>',
+          '<code>' + e(c.effectiveUser || (vrp && c.user) || '待核验') + '</code>' +
+            (vrp ? '<small>华为 VRP ' + e(c.view) + '</small>' : ''),
+          '<span class="' + (connected ? 'de-state-ok' : 'de-state-muted') + '">' + e(stateName(c)) + '</span>' +
+            (keyboard ? '<br>' + e(keyboard) : '') +
+            (vrp && connected && ['password', 'confirm', 'incomplete_output'].includes(c.devicePrompt) ? '<small class="de-state-warn">等待人工处理</small>' : ''),
           '<div class="de-row-actions">' +
             (connected ? link('attach', id, '打开共享终端') : '') +
+            (keyboard ? link('revokeKeyboard', i, resetKeyboardLabel(access)) : '') +
             link('node', i, '节点授权') +
-            (connected ? link('publish', i, '发布文件') + link('end', i, '断开', 'de-destructive') : '') +
+            (connected && !vrp ? link('publish', i, '发布文件') : '') +
+            (connected ? link('end', i, '断开', 'de-destructive') : '') +
           '</div>'
         ];
       }),
@@ -1508,6 +1584,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     rows(aiBox, {
       attach: id => go('terminal', { sharedConnection: id }),
       node: n => accessHost(connectionsList[Number(n)].hostId),
+      revokeKeyboard: n => resetKeyboard(connectionGrants[Number(n)]),
       publish: n => publish(connectionsList[Number(n)]),
       end: n => {
         const c = connectionsList[Number(n)];
@@ -1524,7 +1601,8 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       humansList.map(t => {
         const ended = t.online === false || t.closed || t.state === 'closed';
         return [
-          '<strong>' + e(host(t.hostId)?.name || t.hostName || t.hostId) + '</strong>',
+          '<strong>' + e(host(t.hostId)?.name || t.hostName || t.hostId) + '</strong>' +
+            (t.terminalType === 'vrp' ? '<small>华为 VRP ' + e(t.view) + '</small>' : ''),
           e(t.user || t.identityId),
           '<code>' + e(t.effectiveUser || '待核验') + '</code>',
           '<span class="' + (ended ? 'de-state-muted' : 'de-state-ok') + '">' + e(ended ? '已结束' : t.state === 'connecting' ? '连接中' : '已连接') + '</span>',
@@ -1544,6 +1622,14 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
   }
 
   // ==================== Page 3: 操作审计 (audit) ====================
+  function vrpAuditNote(details) {
+    if (details.terminalType !== 'vrp') return '';
+    if (details.rawConfiguration) return '当前配置原文（未脱敏）';
+    if (details.redacted) return '敏感查询已脱敏';
+    if (details.autoApprovedDiagnostic) return '普通诊断免审';
+    return details.autoApprovedDisplay ? '普通 display 免审' : '';
+  }
+
   function audit() {
     clearCountdown();
     const ds = data();
@@ -1588,6 +1674,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
           d.mode && (modes[d.mode] || d.mode),
           d.command, d.path, d.scope,
           d.kind === 'configured-commands' ? '按配置免审' : d.kind === 'host-read' ? '旧版主机排查' : d.kind === 'network-read' ? '旧版网络排查' : '',
+          vrpAuditNote(d),
           d.reusedApproval && '复用本会话人工审批',
           d.wholeCommand && (d.uncheckedCommand ? '免审 ALL 整行（未静态核对）' : '免审 ALL 整行'),
           d.includeRoot && '含管理员',
@@ -1616,6 +1703,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
             d.mode && (modes[d.mode] || d.mode),
             d.command, d.path, d.scope,
             d.kind === 'configured-commands' ? '按配置免审' : d.kind === 'host-read' ? '旧版主机排查' : d.kind === 'network-read' ? '旧版网络排查' : '',
+            vrpAuditNote(d),
             d.reusedApproval && '复用本会话人工审批',
             d.wholeCommand && (d.uncheckedCommand ? '免审 ALL 整行（未静态核对）' : '免审 ALL 整行'),
             d.includeRoot && '含管理员',
@@ -1717,6 +1805,24 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     const forced = !!result.approval?.required;
     const settings = result.settings || {};
     const ex = result.exemption || {};
+    if (result.terminalType === 'vrp') {
+      const raw = result.rawConfiguration === true;
+      const sensitive = raw || result.redacted === true || result.category === 'configuration' || result.category === 'sensitive';
+      const manual = forced || sensitive;
+      const automatic = result.approval?.autoApproveDiagnostic === true ? '普通诊断'
+        : result.approval?.autoApproveDisplay === true ? '普通 display 查询' : '';
+      const summary = !allowed ? '拒绝执行' : manual ? '每次需人工审批'
+        : !automatic ? '可按查询策略申请'
+        : result.approval.aiReviewEnabled ? '执行前进行独立风险评估，仅低风险免审。高风险或无法确定时需人工审批'
+        : automatic + '在连接授权后默认免逐条审批';
+      const reason = !allowed ? result.reason : forced ? result.approval.reason || result.reason
+        : sensitive || !automatic ? result.reason : '';
+      return '<p class="' + (!allowed ? 'de-state-err' : manual ? 'de-state-warn' : 'de-state-ok') + '">华为 VRP · ' + summary + '</p>' +
+        (allowed && result.command ? '<strong>拟发送命令</strong><pre class="de-code-block de-exact-command">' + e(result.command) + '</pre>' : '') +
+        (reason ? '<p>' + e(reason) + '</p>' : '') +
+        (allowed && sensitive ? '<p class="de-state-warn">' + (raw ? vrpRawNotice : vrpRedactionNotice) + '</p>' : '') +
+        (allowed ? '<p class="de-note">执行前仍需核对会话授权和用户视图。设备是否支持该命令，以实际返回为准。</p>' : '');
+    }
 
     const step1 = allowed
       ? { status: '通过', cls: 'de-state-ok', detail: '未命中黑名单，且满足各层已启用白名单。' }
@@ -1832,9 +1938,10 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
               (policyScope === 'global'
                 ? '<label class="de-check-row"><input type="checkbox" name="forceAllApproval" ' + (rule.forceAllApproval ? 'checked' : '') + '> 全量命令人工审批（覆盖所有免审与复用）</label>' +
                   '<label class="de-check-row"><input type="checkbox" name="aiReviewEnabled" ' + (rule.aiReviewEnabled ? 'checked' : '') + '> 启用独立 AI 风险评估（跟随当前会话模型）</label>' +
-                  '<p class="de-note">独立 AI 评估不授予额外权限，仅对已获准免审范围评估风险；免审文件写入 ALL 时实现全量 AI 审批，风险不明时交由人工确认。</p>'
+                  '<p class="de-note">独立 AI 评估不会扩大权限。启用后，华为 VRP 普通 display 查询和常规单目标诊断仅低风险免审，高风险或无法确定时需人工确认。Linux 可在免审规则文件中写入 ALL 启用全量评估。</p>'
                 : '') +
               '<p class="de-note">命中任一范围的黑名单即拦截（大写 ALL 拦截全部）。已启用且非空的白名单须逐层满足。</p>' +
+              '<p class="de-note">华为 VRP 普通 display 查询和常规单目标诊断（ping、tracert）在连接授权后默认免逐条审批。tracert 最大跳数超过 64 时需逐次人工审批。敏感查询需逐次人工审批。当前配置获批后返回原文，其他敏感查询仍脱敏。要逐条审批某类命令，可在交换机主机的强制人工审批规则中填写 <code>display *</code>、<code>ping</code> 或 <code>tracert</code>，每行一条。白名单仅决定允许执行的范围。</p>' +
               '<div class="de-form-foot"><button type="submit" class="de-btn de-primary">保存策略</button></div>' +
             '</form>' +
             (config
@@ -1847,13 +1954,13 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
               : '') +
           '</div>' +
           '<section class="de-box" data-sandbox>' +
-            '<h2>5 步策略评估沙箱</h2>' +
-            '<p class="de-note">基于已保存的策略层与宿主机免审规则文件，实时推演任意命令在目标主机上的 5 步放行路径。</p>' +
+            '<h2>命令策略评估沙箱</h2>' +
+            '<p class="de-note">使用已保存的策略推演审批结果，不向设备发送命令。华为 VRP 不使用 Linux 免审规则文件。</p>' +
             (arr(ds.hosts).length
               ? '<form data-check-form>' +
-                  field('目标主机', select('host', arr(ds.hosts).map(h => [h.id, (h.name || h.address || h.id) + ' · ' + label(ds.environments, h.envId)]), defaultHostId)) +
+                  field('目标主机', select('host', arr(ds.hosts).map(h => [h.id, (h.name || h.address || h.id) + ' · ' + label(ds.environments, h.envId) + (h.terminalType === 'vrp' ? ' · 华为 VRP' : '')]), defaultHostId)) +
                   field('测试命令', input('command', '', 'required maxlength="2048" spellcheck="false" class="de-mono" placeholder="例如 df -h 或 systemctl restart nginx"')) +
-                  '<button type="submit" class="de-btn de-primary" style="width:100%">运行 5 步策略推演</button>' +
+                  '<button type="submit" class="de-btn de-primary" style="width:100%">运行策略推演</button>' +
                 '</form><div data-sandbox-out></div>'
               : '<p class="de-note">请先添加至少一台主机后再使用策略评估沙箱。</p>') +
           '</section>' +
@@ -1905,15 +2012,25 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       const checkForm = panel.querySelector('[data-check-form]');
       if (checkForm) {
         const out = panel.querySelector('[data-sandbox-out]');
+        const target = checkForm.elements.host;
+        const command = checkForm.elements.command;
+        target.onchange = () => {
+          out.textContent = '';
+          command.placeholder = host(target.value)?.terminalType === 'vrp' ? '例如 display version | include VRP' : '例如 df -h 或 systemctl restart nginx';
+        };
+        target.onchange();
+        command.oninput = () => { out.textContent = ''; };
         checkForm.onsubmit = async event => {
           event.preventDefault();
           const btn = checkForm.querySelector('button[type=submit]');
+          const args = { hostId: target.value, command: command.value };
+          const current = () => args.hostId === target.value && args.command === command.value;
           btn.disabled = true;
           try {
-            const result = await api('policy.check', { hostId: checkForm.elements.host.value, command: checkForm.elements.command.value });
-            out.innerHTML = renderPolicySandboxResult(result);
+            const result = await api('policy.check', args);
+            if (current()) out.innerHTML = renderPolicySandboxResult(result);
           } catch (error) {
-            out.innerHTML = '<p class="de-error-text" role="alert">' + e(error?.message || String(error)) + '</p>';
+            if (current()) out.innerHTML = '<p class="de-error-text" role="alert">' + e(error?.message || String(error)) + '</p>';
           } finally {
             btn.disabled = false;
           }

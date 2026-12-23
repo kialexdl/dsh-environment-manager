@@ -8,6 +8,8 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {EnvironmentService} from '../../lib/service.mjs';
 import {SSHTransport} from '../../lib/transport.mjs';
+import {takeControl} from './shared-owner.mjs';
+import {threeAccounts} from './switched-programs.mjs';
 
 // Explicit invocation only. All accounts, sudoers rules and host keys live in this disposable guest.
 const dockerfile=String.raw`FROM debian:bookworm-slim
@@ -75,16 +77,20 @@ async function sharedAdmin(service,tag,secret,chatId) {
   assert.deepEqual(approvals.map(r=>r.kind),['connect']);
   const attached=await service.human('terminal.attachManaged',{connectionId:id});
   assert.equal(attached.id,id);
-  const owner=async command=>service.human('terminal.input',{id,data:Buffer.from(command+'\r').toString('base64')});
+  let control=await takeControl(service,id);
+  const owner=async command=>service.human('terminal.input',{...control,data:Buffer.from(command+'\r').toString('base64')});
   await owner('cd /tmp && export DSH_SHARED_FIXTURE=ready');
   await poll(async()=>{const s=await service.human('terminal.read',{id});return s.terminalState==='ready' && s.cwd==='/tmp';},'owner change did not complete on root terminal');
+  await service.human('terminal.releaseControl',control);
   const variable=await run(variableProbe);
   assert.equal(variable.result.stdout.trim(),'/tmp|ready');
   assert.deepEqual(approvals.map(r=>r.kind),['connect','run']);
   const audit=docker(['exec',tag,'cat','/root/.dsh-prompt-audit']);
   assert.match(audit,/(^|\n)0:[0-9]+:declare -[a-zA-Z]*r[a-zA-Z]* PROMPT_COMMAND="site_audit"/);
+  control=await takeControl(service,id);
   await owner('exit');
   await poll(async()=>{const state=await service.human('terminal.read',{id});return state.terminalState==='ready' && state.effectiveUid===loginUid;},'original non-root shell not restored');
+  await service.human('terminal.releaseControl',control);
   assert.equal((await call('connect')).session.effectiveUser,'dshfixture');
   assert.equal((await run('id -u')).result.stdout.trim(),String(loginUid));
   assert.deepEqual(approvals.map(r=>r.kind),['connect','run']);
@@ -109,7 +115,8 @@ async function missingHook(service,tag,secret,waitingForInput) {
   if(waitingForInput){
     assert.equal(docker(['exec',tag,'sh','-c','if test -e /root/test-answer; then echo answered; else echo waiting; fi']),'waiting','a shell integration command or business command was consumed as an answer');
     await service.human('terminal.attachManaged',{connectionId:id});
-    await service.human('terminal.input',{id,data:Buffer.from('fixture-owner-answer\r').toString('base64')});
+    const control=await takeControl(service,id);
+    await service.human('terminal.input',{...control,data:Buffer.from('fixture-owner-answer\r').toString('base64')});
     await poll(()=>{try{return docker(['exec',tag,'cat','/root/test-answer'])==='fixture-owner-answer';}catch{return false;}},'operator did not regain the same terminal');
   }
   await service.human('connection.release',{chatId:context.chatId,...destination});
@@ -165,5 +172,11 @@ test('genuine password-authenticated sudo su on a disposable OpenSSH node', {tim
   docker(['exec','-i',tag,'sh','-c','cat > /etc/sudoers.d/dshfixture && chmod 0440 /etc/sudoers.d/dshfixture && visudo -cf /etc/sudoers'], 'Defaults:dshfixture timestamp_timeout=0\ndshfixture ALL=(root) PASSWD: /usr/bin/su\n');
   await service.human('host.put',{host:{id:destination.hostId,elevation:{startupMode:'auto'}}});
   await t.test('unmodified root startup files: authenticated non-root to root on the same terminal without UI',()=>sharedAdmin(service,tag,secret,'qa-automatic'));
+  await t.test('interactive programs after login, sudo su, su -s /bin/bash daemon and both returns',async()=>{
+    // The guest's daemon account has no login shell. Verify that its root
+    // can explicitly select Bash without altering an account or PAM policy.
+    assert.equal(docker(['exec',tag,'su','-s','/bin/bash','--','daemon','-c','id -un']),'daemon');
+    await threeAccounts(service,destination);
+  });
   assert.ok(!JSON.stringify(service.snapshot()).includes(secret),'snapshot disclosed a password');
 });

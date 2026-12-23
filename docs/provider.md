@@ -1,6 +1,6 @@
 # 资产来源插件接入指南
 
-DSH（DeepSeek Harness）环境管理插件接收已登记来源的资产清单。上游维护地址、主机类型和登录账号；管理员在环境管理插件中维护环境范围、凭据关联、主机密钥指纹和会话授权。
+DSH（DeepSeek Harness）环境管理插件接收已登记来源的资产清单。上游维护地址、主机类型和登录账号，可按资产声明终端类型。管理员在环境管理插件中维护环境范围、凭据关联、主机密钥指纹和会话授权，也可以为单台主机指定本地终端类型。
 
 ## 逐环境接入（0.1.11-rc.11）
 
@@ -99,6 +99,21 @@ const status = await sink.getImportResult({envId, requestId});
 
 点击「删除」并确认后，该来源的预览、提交和旧修订重试都会被拒绝。已导入的主机转为手动维护，主机编号、账号、已存密码和密钥指纹继续有效。其所属环境、授权和现有连接保留。以后若用相同标识重新登记，上游可从修订 1 重新同步，导入记录与此前保留的本地主机各自独立。
 
+## 终端类型与重新导入
+
+主机字段 `terminalType`（终端类型）可选。管理端按该字段选择登录和命令执行方式。物理机和虚拟机都可使用以下任一类型。
+
+| 取值 | 登录目标 |
+|---|---|
+| `bash` | Linux 的 Bash 命令解释器 |
+| `vrp` | 华为 VRP（Versatile Routing Platform，通用路由平台）设备命令行 |
+
+对于已知的华为设备，首次导入就填写 `vrp`，或者由管理员在首次连接前手工选择。来源无法确认时省略该字段。新资产未指定类型时使用 `bash`。重新导入同一来源、同一环境、同一 `externalId`（外部标识）的资产时，省略字段会保留上次声明，显式填写才更改来源类型。空字符串、空值和未知值会导致本批来源清单校验失败。仅支持旧格式的接收端须先升级才能接收新字段。
+
+本地选择优先于来源声明。管理员可在节点设置中恢复跟随来源，立即应用最新的来源类型。比如上游初次未声明类型，管理员将某台交换机设为 `vrp`，之后重新导入时即使上游填了 `bash`，该节点仍按 `vrp` 连接。其他环境中的同号资产不受影响。预览后如果管理员改了本地设置，请刷新目标并重新预览。
+
+管理端通过 `host.put`（保存主机）提交 `{host:{id,terminalType:'vrp'}}` 进行本地覆盖。对于来源资产，提交 `{host:{id,terminalType:null}}` 取消覆盖，省略字段则保留原设置。主机快照中的 `terminalType` 始终为生效值，只有本地覆盖时才另含 `sourceTerminalType`（来源原值）。这个字段仅供管理端读取，来源不得提交。删除来源登记后保留节点当前生效类型，移除该节点再重新导入则按新资产处理。
+
 ## 清单样例
 
 `JSON`（JavaScript Object Notation，结构化数据格式）示例使用保留的文档地址，`default` 是内置默认环境。凭据别名 `fleet-reader` 须先映射到本地凭据。
@@ -120,6 +135,15 @@ const status = await sink.getImportResult({envId, requestId});
         {"id": "ops", "user": "ubuntu", "credentialRef": "fleet-reader"}
       ],
       "defaultIdentityId": "ops"
+    },
+    {
+      "externalId": "network/switch-01",
+      "envId": "default",
+      "name": "switch-01",
+      "kind": "physical",
+      "terminalType": "vrp",
+      "address": "192.0.2.22",
+      "identities": [{"id": "ops", "user": "operator"}]
     }
   ]
 }
@@ -132,6 +156,7 @@ const status = await sink.getImportResult({envId, requestId});
 | `externalId` | 在该来源及目标环境下稳定且唯一的外部标识。同一来源登记与目标环境内，稳定的外部标识用于匹配本地主机。修改来源或主机的显示名后可继续按原标识同步。 |
 | `envId` | 必须落在已登记范围。若登记时仅授权了一个环境，可省略此字段。 |
 | `kind`、`address`、`port` | `vm` 表示虚拟机，`physical` 表示物理机。地址填写域名或网络地址，端口默认为 22。 |
+| `terminalType` | 可选的终端类型，支持 `bash` 和 `vrp`。省略时遵循上方重新导入规则。 |
 | `identities` | 可登记多个「登录身份标识、远端用户名、凭据别名」。缺少用户名时传空数组，资产先入库，待资料齐全后再同步。 |
 | `defaultIdentityId` | 必须对应本主机的一项身份。省略时取第一项。 |
 
@@ -147,12 +172,15 @@ const status = await sink.getImportResult({envId, requestId});
 
 CSV（Comma-Separated Values，逗号分隔值）一行对应一个登录身份；同一主机可重复出现，通过 `id` 合并。表头至少包含 `name,address`。未提供主机标识时，根据环境、地址和端口稳定生成标识。共享凭据引用可随表格迁移。本机专属密码及其私有引用不会进入导出文件，迁移到新工作区后可在各节点账号内重新填写密码，并于首次登录时核验指纹。
 
+两种导出格式均只携带生效的终端类型。导入缺少此字段的旧文件时，新主机使用 `bash`，已有主机保留原类型。表格中同一主机的多行应填写一致的终端类型，留空视为省略。手工迁移不能覆盖已由来源插件管理的主机。
+
 ```csv
-id,name,envId,envName,kind,address,port,identityId,user,credentialId,defaultIdentityId
-local-01,compute-01,default,默认环境,physical,192.0.2.31,22,ops,ops,,ops
-local-01,compute-01,default,默认环境,physical,192.0.2.31,22,read,observer,,ops
+id,name,envId,envName,kind,address,port,identityId,user,credentialId,defaultIdentityId,terminalType
+local-01,compute-01,default,默认环境,physical,192.0.2.31,22,ops,ops,,ops,bash
+local-01,compute-01,default,默认环境,physical,192.0.2.31,22,read,observer,,ops,bash
+local-02,switch-01,default,默认环境,physical,192.0.2.32,22,ops,operator,,ops,vrp
 ```
 
 ## 对话目录与操作范围
 
-每个对话按节点和登录身份维护自己的共享终端。操作者从会话管理接入后，双方共用远端当前目录和前台程序。可进入远端用户有权限访问的目录。命令按当前节点适用的全局、环境和主机规则判断，详情见[安装与使用说明](../README.md)。
+每个对话按节点和登录身份维护自己的共享终端。从会话管理打开终端时默认只读。操作者点「接管输入」后可在原终端操作，完成后点「交还 AI」（Artificial Intelligence，人工智能）。在 Bash 终端中双方共用远端当前目录和前台程序。在 VRP 终端中双方共用设备当前视图。命令按当前节点适用的全局、环境和主机规则判断，详情见[人和对话共用终端](../README.md#人和对话共用终端)。

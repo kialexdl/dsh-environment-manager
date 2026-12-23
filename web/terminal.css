@@ -326,6 +326,62 @@
   background: transparent;
   color: var(--et-caption-text);
 }
+.et-pane[data-managed-connection] { container: shared-pane / inline-size; }
+.et-command-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 9px;
+  padding: 4px 10px;
+  background: var(--et-bg);
+  border-bottom: 1px solid var(--et-divider);
+  color: var(--et-caption-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.et-command-user, .et-command-line { overflow: hidden; text-overflow: ellipsis; }
+.et-command-user { max-width: 20%; color: var(--et-caption-text); }
+.et-command-line, .et-command-history pre {
+  font: 13px/1.5 "JetBrains Mono", ui-monospace, Consolas, monospace;
+  unicode-bidi: isolate;
+}
+.et-command-line { flex: 1; color: var(--et-fg); white-space: pre; user-select: text; }
+.et-root .et-command-button {
+  color: var(--et-caption-text);
+  background: var(--et-caption);
+  border-color: var(--et-divider);
+  padding: 2px 7px;
+}
+.et-root .et-command-button:hover:not(:disabled) { color: var(--de-ink); }
+.et-command-history section + section { margin-top: 14px; }
+.et-command-history strong { color: var(--de-muted); font-size: 12px; }
+.et-command-history pre {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--de-code-bg);
+  border-radius: 6px;
+  user-select: text;
+}
+.et-caption .et-mode, .et-caption .et-control { flex: none; white-space: nowrap; font-size: 12px; }
+.et-caption .et-mode { color: var(--et-caption-text); }
+.et-caption .et-mode.et-manual { color: var(--de-warning, var(--et-caption-text)); font-weight: 600; }
+.et-root .et-caption .et-control {
+  color: var(--de-focus);
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+}
+@container shared-pane (max-width: 455px) {
+  .et-caption .et-address, .et-caption .et-state { display: none; }
+  .et-caption .et-mode { margin-left: auto; }
+}
+@container shared-pane (max-width: 315px) {
+  .et-command-bar { gap: 4px; padding-inline: 4px; }
+  .et-command-user { display: none; }
+  .et-caption { gap: 4px; padding-inline: 4px; }
+  .et-caption .et-mode { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
+}
 
 .et-screen { background: var(--et-bg); flex: 1; min-width: 0; min-height: 0; overflow: hidden; padding: 4px 6px; }
 .et-screen .xterm { height: 100%; }

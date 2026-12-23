@@ -1,8 +1,30 @@
-import { reviewHostKey } from './admin.js';
+import { reviewHostKey, keyboardNotice, keyboardAccessLabel, resetKeyboardLabel } from './admin.js';
 import { Terminal } from './vendor/xterm.mjs';
 import { FitAddon } from './vendor/fit.mjs';
 
 const LAYOUTS = [['single', '单窗'], ['side', '左右分屏'], ['stack', '上下分屏']];
+
+function deviceStatus(s) {
+  if (s.devicePrompt === 'password') return '等待人工认证';
+  if (s.devicePrompt === 'confirm') return '等待人工确认';
+  if (s.devicePrompt === 'pager') return '分页中';
+  if (s.pendingConfiguration) return '配置待提交';
+  if (s.awaitingInitialPrompt) return '等待设备提示符';
+  return ({ starting: '正在初始化', editing: '输入未完成', busy: '执行中', private: '私密输入',
+    untracked: '请核对设备状态', ready: '已就绪' })[s.terminalState] || '已连接';
+}
+
+// The prompt can move to another view even when the terminal remains ready.
+function syncDevice(s, result) {
+  let changed = false;
+  for (const key of ['terminalType', 'view', 'devicePrompt', 'pendingConfiguration', 'initializationWarning']) {
+    if (Object.hasOwn(result, key) && s[key] !== result[key]) {
+      s[key] = result[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
 
 // Each xterm renderer owns its colors; updating options preserves its buffer, selection and connection.
 function terminalTheme() {
@@ -35,6 +57,8 @@ function terminalTheme() {
 
 const LIMIT = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
+// The command strip and its history are plain text, never terminal input.
+const commandText = text => text.replace(/[\p{Cf}\p{Cs}]/gu, c => '\\u{' + c.codePointAt(0).toString(16) + '}');
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -205,6 +229,7 @@ export async function mountTerminal(container, api, options = {}) {
   container.replaceChildren(root);
 
   const host = id => snap.hosts.find(h => h.id === id);
+  const isVrp = s => s?.terminalType === 'vrp' || (!!s && host(s.hostId)?.terminalType === 'vrp');
   const envName = id => snap.environments?.find(e => e.id === id)?.name || id || '未分组';
   const user = s => s.user || host(s.hostId)?.identities?.find(x => x.id === s.identityId)?.user || '';
   const name = s => host(s.hostId)?.name || s.hostName || s.name || s.hostId;
@@ -212,6 +237,18 @@ export async function mountTerminal(container, api, options = {}) {
   const activeView = () => displayView(active);
   const tabId = v => v.s.id;
   const sharedId = s => s?.managedConnectionId || (s?.shared ? s.connectionId || s.id : null);
+  // Ownership belongs to this view only. Never persist the token or infer it
+  // from a shared connection's public state (another window may own it).
+  const targetOf = v => v.controlToken ? { id: v.s.id, controlToken: v.controlToken } : { id: v.s.id };
+  const canInput = v => !!v && !stopped && !v.dead && live(v.s) && !v.controlBusy &&
+    (!sharedId(v.s) || (!!v.controlToken && v.cursor >= v.controlOffset));
+
+  async function writeTerminal(v, op, args = {}) {
+    const request = api(op, { ...targetOf(v), ...args });
+    v.writes.add(request);
+    try { return await request; }
+    finally { v.writes.delete(request); }
+  }
 
   function notify(msg) { if (!stopped) message.textContent = String(msg || ''); }
   function persist() {
@@ -249,6 +286,7 @@ export async function mountTerminal(container, api, options = {}) {
     const label = el('strong', '', '等待你授权 · ' + (v.s.chatLabel || v.s.chatId) + ' · ' + name(v.s) + ' · ' + users.join(' → '));
     const plan = req.action.kind === 'command_plan';
     const isReply = req.action.kind === 'terminal_reply';
+    const isKeyboard = isReply && req.action.keyboard === true;
     let code;
     if (plan) {
       code = setAttr(el('ol', 'et-plan-commands'), 'aria-label', '待授权的命令');
@@ -257,12 +295,14 @@ export async function mountTerminal(container, api, options = {}) {
         item.append(el('pre', '', command));
         code.append(item);
       }
+    } else if (isKeyboard) {
+      code = el('pre', '', [req.action.command, req.action.program && '前台程序  ' + req.action.program, req.action.prompt, '拟发送按键  ' + req.action.replyLabel].filter(Boolean).join('\n'));
     } else {
       code = el('pre', '', isReply ? ('提示：' + (req.action.prompt || '') + '\n拟发送：' + (req.action.replyLabel || '')) : (req.action.command || req.command));
     }
     const controls = el('div', 'et-toolbar-group');
     const canRemember = req.action.kind === 'run' && (req.allowSessionRemember === true || req.action.allowSessionRemember === true);
-    const decide = async (allow, { rememberCommand = false } = {}) => {
+    const decide = async (allow, { rememberCommand = false, keyboard } = {}) => {
       if (decidingApproval || stopped || displayedApproval !== req.id) return;
       decidingApproval = req.id;
       for (const b of controls.children) b.disabled = true;
@@ -271,13 +311,15 @@ export async function mountTerminal(container, api, options = {}) {
           id: req.id,
           allow,
           ...(plan && allow ? { reviewedPlan: true } : {}),
+          ...(keyboard ? { keyboard } : {}),
           ...(rememberCommand ? { rememberCommand: true } : {})
         });
         if (stopped) return;
         if (decision.status !== (allow ? 'approved' : 'rejected')) throw Error('请求已失效');
         snap = { ...snap, pending: snap.pending.filter(r => r.id !== req.id) };
         refreshApproval();
-        notify(allow ? (plan ? '已允许此命令组。' : rememberCommand ? '已允许并记住本会话复用此命令。' : '已允许本次执行。') : '已拒绝此次请求。');
+        if (keyboard) notify(allow ? '本连接已允许助手按键。' : '本连接已禁止助手按键。');
+        else notify(allow ? (plan ? '已允许此命令组。' : rememberCommand ? '已允许并记住本会话复用此命令。' : '已允许本次执行。') : '已拒绝此次请求。');
         if (options.refreshSnapshot) await options.refreshSnapshot();
       } catch (error) {
         if (!stopped) err(error);
@@ -286,15 +328,29 @@ export async function mountTerminal(container, api, options = {}) {
         for (const b of controls.children) b.disabled = false;
       }
     };
-    const accept = btn(isReply ? '发送本次应答' : plan ? '允许此命令组' : '仅允许本次执行', () => decide(true), canRemember ? '' : 'et-primary');
+    const accept = btn(isKeyboard ? '仅发送本次按键' : isReply ? '发送本次应答' : plan ? '允许此命令组' : '仅允许本次执行', () => decide(true), canRemember ? '' : 'et-primary');
     if (plan && !(req.action.commands?.length >= 2)) accept.disabled = true;
-    controls.append(btn('拒绝', () => decide(false), 'et-danger'), accept);
+    if (isKeyboard) controls.append(btn('本连接禁止助手按键', () => decide(false, { keyboard: 'deny' })));
+    controls.append(btn(isKeyboard ? '拒绝本次' : '拒绝', () => decide(false), 'et-danger'));
+    if (isKeyboard && req.action.allowSessionKeyboard === true)
+      controls.append(btn('本连接允许助手按键', () => decide(true, { keyboard: 'session' })));
+    controls.append(accept);
     if (canRemember) controls.append(btn('本会话允许此命令', () => decide(true, { rememberCommand: true }), 'et-primary'));
-    const offer = req.scopeOffer || req.action.scopeOffer;
+    const offer = !isVrp(v.s) && !isKeyboard && (req.scopeOffer || req.action.scopeOffer);
     if (offer?.kind === 'configured-commands' && options.reviewApproval) {
       controls.append(btn('按配置免审…', () => options.reviewApproval(req.id)));
     }
     approval.append(label);
+    if (isVrp(v.s)) {
+      approval.append(el('span', 'et-muted', '华为 VRP · 设备视图 ' + (req.action.view || '待核对')));
+      if (req.action.approvalReason) approval.append(el('span', 'et-muted', req.action.approvalReason));
+      if (req.action.riskReview) approval.append(el('span', 'et-muted', req.action.riskReview.reason));
+    }
+    if (isKeyboard) {
+      approval.append(el('span', 'et-muted', keyboardNotice));
+      if (req.action.approvalReason) approval.append(el('span', 'et-muted', req.action.approvalReason));
+      if (req.action.riskReview) approval.append(el('span', 'et-muted', req.action.riskReview.reason));
+    }
     if (plan) approval.append(el('span', 'et-muted', '批准后 5 分钟内，可在当前终端按顺序各执行一次。'));
     if (offer?.allCommands) approval.append(el('span', 'et-muted', offer.openAll ? '规则文件含 ALL：覆盖全部未排除命令与应答。' : '规则文件含 ALL：仅覆盖可静态核对的命令。'));
     if (req.action.switchCommand) approval.append(el('span', 'et-muted', '先执行 ' + req.action.switchCommand));
@@ -329,31 +385,31 @@ export async function mountTerminal(container, api, options = {}) {
   async function togglePasswordMenu() {
     if (!passwordMenu.hidden) { closePasswordMenu(); return; }
     const v = activeView();
-    if (!v || stopped || v.dead || !live(v.s)) return;
+    if (!canInput(v) || isVrp(v.s)) return;
     const request = ++menuRequest;
     passwordView = v;
     passwordMenu.hidden = false;
     passwordBtn.setAttribute('aria-expanded', 'true');
     passwordMenu.textContent = '正在读取账号…';
     try {
-      const opts = await api('terminal.passwordOptions', { id: v.s.id });
-      if (stopped || request !== menuRequest || activeView() !== v || v.dead) return;
+      const opts = await api('terminal.passwordOptions', targetOf(v));
+      if (!canInput(v) || request !== menuRequest || activeView() !== v) return;
       passwordMenu.replaceChildren();
       if (!opts.length) { passwordMenu.textContent = '此节点没有已存密码'; return; }
       for (const choice of opts) {
         passwordMenu.append(btn(choice.label, async () => {
-          if (request !== menuRequest || activeView() !== v || !live(v.s) || v.dead) return;
+          if (request !== menuRequest || activeView() !== v || !canInput(v)) return;
           closePasswordMenu();
           v.pastingPassword = true;
           passwordBtn.disabled = true;
           try {
-            await api('terminal.pastePassword', { id: v.s.id, optionId: choice.id });
+            await writeTerminal(v, 'terminal.pastePassword', { optionId: choice.id });
             if (!stopped && !v.dead && activeView() === v) { notify('密码已粘贴，按回车提交。'); v.term?.focus(); }
           } catch (error) {
             if (!stopped && !v.dead && activeView() === v) err(error);
           } finally {
             v.pastingPassword = false;
-            if (!stopped && activeView() === v) passwordBtn.disabled = v.dead || !live(v.s);
+            if (!stopped && activeView() === v) passwordBtn.disabled = !canInput(v);
           }
         }));
       }
@@ -374,14 +430,24 @@ export async function mountTerminal(container, api, options = {}) {
 
   function renderElevation() {
     const v = activeView();
-    const profile = v && host(v.s.hostId)?.elevation;
-    const pending = v?.elevation;
+    const vrp = isVrp(v?.s);
+    const profile = !vrp && v && host(v.s.hostId)?.elevation;
+    const pending = !vrp && v?.elevation;
     const switching = pending?.phase === 'switching';
-    const handoff = switching ? pending.handoffReason || '' : '';
+    let handoff = switching ? pending.handoffReason || '' : '';
+    if (vrp && live(v.s)) {
+      const prefix = sharedId(v.s) && !v.controlToken ? '请接管输入后' : '请';
+      if (v.s.devicePrompt === 'confirm') handoff = prefix + '核对设备提示及影响，手动确认或取消。';
+      else if (v.s.devicePrompt === 'password') handoff = prefix + '在终端完成认证，不要在对话中提供密码。';
+      else if (v.s.devicePrompt === 'pager') handoff = prefix + '按设备提示继续翻页或退出分页。';
+      else if (v.s.pendingConfiguration) handoff = '检测到待提交配置，请核对变更。插件不会自动提交。';
+      else if (sharedId(v.s) && v.s.view?.startsWith('[')) handoff = prefix + '回到用户视图再交还，助手仅能在用户视图中查询。';
+      else if (v.s.promptIssue) handoff = v.s.promptIssue;
+    }
     if (handoffNote.textContent !== handoff) handoffNote.textContent = handoff;
     handoffNote.hidden = !handoff;
     switchBtn.hidden = !profile || !live(v?.s) || switching || v?.s.effectiveUser === profile?.user;
-    switchBtn.disabled = !!v?.elevationBusy || !!v?.s.awaitingInitialPrompt;
+    switchBtn.disabled = !canInput(v) || !!v?.elevationBusy || !!v?.s.awaitingInitialPrompt;
     if (profile) {
       switchBtn.textContent = '切换到 ' + profile.user;
       switchBtn.title = v?.s.awaitingInitialPrompt ? '请先在本终端完成登录启动流程' : profile.command;
@@ -398,14 +464,14 @@ export async function mountTerminal(container, api, options = {}) {
     else if (switching && pending.autoWaiting) switchTarget.textContent += ' · 正在等待密码提示';
     else if (switching && autoVerify) switchTarget.textContent += ' · 后台核验中';
     sendPassword.hidden = !switching || !pending?.hasPassword || !pending?.guarded || !v?.ownedTicket || pending.used || pending.autoWaiting;
-    sendPassword.disabled = !pending?.canSend || !!v?.elevationBusy;
+    sendPassword.disabled = !canInput(v) || !pending?.canSend || !!v?.elevationBusy;
     verifySwitch.hidden = !switching || (autoVerify && !handoff);
-    verifySwitch.disabled = !!v?.elevationBusy;
+    verifySwitch.disabled = !canInput(v) || !!v?.elevationBusy;
   }
 
   function beginElevation() {
     const v = activeView();
-    if (!v || v.dead || v.elevationBusy || !live(v.s)) return;
+    if (!canInput(v) || isVrp(v.s) || v.elevationBusy) return;
     if (v.s.terminalState !== 'untracked') { elevationAction('begin'); return; }
     const profile = host(v.s.hostId)?.elevation;
     if (!profile) return;
@@ -419,13 +485,13 @@ export async function mountTerminal(container, api, options = {}) {
 
   async function elevationAction(op, ownerAtPrompt = false) {
     const v = activeView();
-    if (!v || v.dead || v.elevationBusy || !live(v.s)) return;
+    if (!canInput(v) || isVrp(v.s) || v.elevationBusy) return;
     v.elevationBusy = true;
     v.elevationEpoch++;
     renderElevation();
     try {
       if (op === 'begin') {
-        const result = await api('terminal.elevate.begin', { id: v.s.id, ...(ownerAtPrompt ? { ownerAtPrompt: true } : {}) });
+        const result = await writeTerminal(v, 'terminal.elevate.begin', ownerAtPrompt ? { ownerAtPrompt: true } : {});
         if (stopped || v.dead) return;
         if (result.terminal?.id !== v.s.id) throw Error('切换操作返回了不同终端，请重新打开连接。');
         v.ownedTicket = result.ticket;
@@ -435,10 +501,10 @@ export async function mountTerminal(container, api, options = {}) {
           notify(host(v.s.hostId)?.elevation?.waitFor ? '切换命令已发送，正在等待配置的认证提示。' : '切换命令已发送。如有密码提示，请在本终端完成认证。');
         }
       } else if (op === 'verify') {
-        await api('terminal.elevate.verify', { id: v.s.id });
+        await writeTerminal(v, 'terminal.elevate.verify');
         if (activeView() === v) notify('已请求核验当前终端身份。');
       } else if (op === 'send') {
-        await api('terminal.elevate.send', { id: v.s.id, ticket: v.ownedTicket });
+        await writeTerminal(v, 'terminal.elevate.send', { ticket: v.ownedTicket });
         if (activeView() === v) notify('已发送密码，请等待远端提示。');
       }
     } catch (error) {
@@ -471,6 +537,7 @@ export async function mountTerminal(container, api, options = {}) {
 
     const s = v.s;
     const h = host(s.hostId);
+    const vrp = isVrp(s);
     const isShared = !!sharedId(s);
     const loginUser = user(s);
     const effective = s.effectiveUser || (s.terminalState || isShared ? '待核验' : loginUser);
@@ -487,7 +554,7 @@ export async function mountTerminal(container, api, options = {}) {
     secInfo.append(el('div', 'et-insp-label', '连接与目标'));
     secInfo.append(kv([
       ['会话类型', isShared ? '对话共享连接' : '人工独立终端'],
-      ...(isShared ? [['关联对话', s.chatLabel || s.chatId || '—']] : []),
+      ...(isShared ? [['关联对话', s.chatLabel || s.chatId || '—'], ['本窗口', live(s) ? v.mode.textContent : '已结束']] : []),
       ['目标主机', name(s)],
       ['所属环境', envName(h?.envId)],
       ['地址端口', h ? h.address + ':' + h.port : '—'],
@@ -496,12 +563,21 @@ export async function mountTerminal(container, api, options = {}) {
     inspector.append(secInfo);
 
     const secId = el('div', 'et-insp-section');
-    secId.append(el('div', 'et-insp-label', '身份链（登录 → 执行）'));
-    secId.append(kv([
+    secId.append(el('div', 'et-insp-label', vrp ? '华为 VRP' : '身份链（登录 → 执行）'));
+    secId.append(kv(vrp ? [
+      ['登录账号', loginUser || '—'],
+      ['设备视图', s.view || '尚未识别'],
+      ['配置状态', s.pendingConfiguration ? '有待提交的变更' : '未检测到待提交标记'],
+      ['受管操作', '用户视图查询、有限诊断']
+    ] : [
       ['登录账号', loginUser || '—'],
       ['当前账号', effective || '—'],
       ['切换配置', h?.elevation ? (h.elevation.command || ('su - ' + h.elevation.user)) : '未配置']
     ]));
+    if (vrp) {
+      secId.append(el('p', 'et-muted', '此终端不支持切换系统用户、粘贴已存密码和文件交换。'));
+      if (s.initializationWarning) secId.append(el('p', 'et-muted', s.initializationWarning));
+    }
     inspector.append(secId);
     if (isShared) {
       const sec = el('div','et-insp-section');
@@ -509,14 +585,15 @@ export async function mountTerminal(container, api, options = {}) {
       const modes = {native:'原生',isolated:'隔离交互','managed-user':'受管账号切换','policy-native':'按规则固定程序路径','policy-isolated':'固定程序路径 · 隔离交互'};
       const activity = {running:'运行中',possible_input:'疑似等待输入',authentication_prompt:'疑似认证提示',human_control:'人工接管',shell_changed:'已切换账号',completed:'已结束',unknown:'结果待核对'};
       sec.append(el('div','et-insp-label','命令执行'),kv([
-        ['工作目录', s.cwd || '—'],
-        ['终端状态', ({ready:'可执行命令',busy:'前台占用',private:'私密输入',editing:'人工输入',closed:'已断开'})[s.terminalState] || '待核验'],
-        ...(task ? [['最近任务',activity[task.activity] || '待核对'],['执行方式',modes[task.dispatch] || '—'],
-          ['自动应答',task.canInput?'可申请应答':'不可用']] : [])
+        ...(vrp ? [] : [['工作目录', s.cwd || '—']]),
+        ['终端状态', vrp ? v.meta.textContent : ({ready:s.controlMode === 'manual' ? '等待人工输入' : '可执行命令',busy:'前台占用',private:'私密输入',editing:'输入未完成',closed:'已断开'})[s.terminalState] || '待核验'],
+        ...(task ? [['最近任务',activity[task.activity] || '待核对'],['执行方式',vrp ? '设备命令行' : modes[task.dispatch] || '—']] : []),
+        ...(task && !vrp ? [['单行应答',task.canInput?'可申请应答':'不可用'],
+          ['前台按键',task.canKeyboard?(task.interruptOnly?'仅可中断':'可申请发送'):'不可用']] : [])
       ]));
       if (task?.command) {
         const details = el('details');
-        details.append(el('summary','','查看提交的命令'),el('pre','et-original-command',task.command));
+        details.append(el('summary','','查看提交的命令'),el('pre','et-original-command',commandText(task.command)));
         sec.append(details);
       }
       inspector.append(sec);
@@ -524,16 +601,28 @@ export async function mountTerminal(container, api, options = {}) {
 
     if (isShared) {
       const grant = (snap.grants || []).find(g => g.hostId === s.hostId && (g.chatId || g.chat) === s.chatId && g.identityId === s.identityId);
-      const hasScope = grant?.taskScope?.kind === 'configured-commands';
+      const hasScope = !vrp && grant?.taskScope?.kind === 'configured-commands';
       const remembered = Number(grant?.approvedCommands || 0);
+      const keyboard = !vrp && keyboardAccessLabel(grant?.keyboardAccess);
       const secGrant = el('div', 'et-insp-section');
-      secGrant.append(el('div', 'et-insp-label', '本会话授权与复用（方案 A）'));
+      secGrant.append(el('div', 'et-insp-label', '本会话授权与复用'));
       secGrant.append(kv([
-        ['免审权限', hasScope ? ('按配置免审' + (grant.taskScope.includeRoot ? '（含管理员）' : '')) : '仅节点接入'],
+        ...(vrp ? [['交互应答', '由操作者接管']] : [
+          ['命令免审', hasScope ? ('按配置免审' + (grant.taskScope.includeRoot ? '（含管理员）' : '')) : '未授权'],
+          ['键盘权限', keyboard || '发送前询问']]),
         ['已记命令', remembered ? remembered + ' 条单命令可复用' : '0 条']
       ]));
       const grantActs = el('div', 'et-insp-actions');
       grantActs.style.marginTop = '8px';
+      if (keyboard) {
+        grantActs.append(btn(resetKeyboardLabel(grant.keyboardAccess), async () => {
+          try {
+            await api('access.revokeKeyboard', { chatId: s.chatId, hostId: s.hostId, identityId: s.identityId });
+            if (options.refreshSnapshot) await options.refreshSnapshot();
+            notify('键盘权限已恢复为发送前询问。');
+          } catch (error) { err(error); }
+        }));
+      }
       if (remembered > 0) {
         grantActs.append(btn('撤销本会话已记命令', async () => {
           try {
@@ -562,7 +651,7 @@ export async function mountTerminal(container, api, options = {}) {
     const secAct = el('div', 'et-insp-section');
     secAct.append(el('div', 'et-insp-label', '会话控制'));
     const actList = el('div', 'et-insp-actions');
-    if (live(s)) {
+    if (live(s) && !vrp) {
       actList.append(btn('打开文件浏览器', () => files(v)));
     }
     if (isShared) {
@@ -613,7 +702,8 @@ export async function mountTerminal(container, api, options = {}) {
       });
       b.append(
         el('strong', '', (c.chatLabel || c.chatId || '对话') + ' · ' + (host(c.hostId)?.name || c.hostName || c.hostId) + (existing ? '（已打开）' : '（后台保持中）')),
-        el('code', '', (c.user || c.identityId) + '@' + (host(c.hostId)?.address || '') + ' · 当前 ' + (c.effectiveUser || '待核验'))
+        el('code', '', (c.user || c.identityId) + '@' + (host(c.hostId)?.address || '') +
+          (isVrp(c) ? ' · 华为 VRP ' + (c.view || '') : ' · 当前 ' + (c.effectiveUser || '待核验')))
       );
       wrap.append(b);
     }
@@ -628,7 +718,8 @@ export async function mountTerminal(container, api, options = {}) {
       });
       b.append(
         el('strong', '', (host(t.hostId)?.name || t.hostName || t.hostId) + ' · 人工终端' + (existing ? '（已打开）' : '')),
-        el('code', '', (t.user || t.identityId) + '@' + (host(t.hostId)?.address || '') + ' · 当前 ' + (t.effectiveUser || t.user || '—'))
+        el('code', '', (t.user || t.identityId) + '@' + (host(t.hostId)?.address || '') +
+          (isVrp(t) ? ' · 华为 VRP ' + (t.view || '') : ' · 当前 ' + (t.effectiveUser || t.user || '—')))
       );
       wrap.append(b);
     }
@@ -641,7 +732,7 @@ export async function mountTerminal(container, api, options = {}) {
       return null;
     }
     try {
-      const attached = await api('terminal.attachManaged', { connectionId: id, cols: 80, rows: 24 });
+      const attached = await api('terminal.attachManaged', { connectionId: id });
       if (stopped) return null;
       if (!attached?.id || sharedId(attached) !== id) throw Error('返回的终端与所选对话连接不匹配');
       const chatLabel = connection.chatLabel || snap.chats?.find(c => c.id === connection.chatId)?.label || connection.chatId;
@@ -758,12 +849,14 @@ export async function mountTerminal(container, api, options = {}) {
       v.tab.classList.toggle('selected', s.id === active);
     }
     const current = activeView();
-    quickBtn.disabled = !current || !live(current.s);
-    fileBtn.disabled = quickBtn.disabled;
+    const vrp = isVrp(current?.s);
+    quickBtn.disabled = !canInput(current);
+    fileBtn.hidden = passwordPicker.hidden = vrp;
+    fileBtn.disabled = vrp || !current || !live(current.s);
     fileBtn.title = '打开文件并查看文件操作使用的账号';
     searchBtn.disabled = !current;
     moreBtn.disabled = !descriptors.length;
-    passwordBtn.disabled = !current || !live(current.s) || !!current.pastingPassword;
+    passwordBtn.disabled = vrp || !canInput(current) || !!current.pastingPassword;
     if (passwordView && (passwordView !== current || passwordBtn.disabled)) closePasswordMenu();
     count.textContent = descriptors.length + ' 活跃';
     renderElevation();
@@ -782,13 +875,13 @@ export async function mountTerminal(container, api, options = {}) {
     if (!v.term) startView(v);
     try { v.fit.fit(); } catch (e) { err(e); }
     if (pendingFocus === tabId(v)) { v.term.focus(); pendingFocus = null; }
-    if (live(v.s) && !v.resizeBusy && v.term.cols > 1 && v.term.rows > 0) resizeRemote(v);
+    if (canInput(v) && !v.resizeBusy && v.term.cols > 1 && v.term.rows > 0) resizeRemote(v);
   }
   async function resizeRemote(v) {
     const dims = v.term.cols + 'x' + v.term.rows;
     if (v.size === dims || v.resizeBusy || v.dead) return;
     v.resizeBusy = true;
-    try { await api('terminal.resize', { id: v.s.id, cols: v.term.cols, rows: v.term.rows }); v.size = dims; }
+    try { await writeTerminal(v, 'terminal.resize', { cols: v.term.cols, rows: v.term.rows }); v.size = dims; }
     catch (e) { err(e); }
     finally { v.resizeBusy = false; if (!stopped && !v.dead && dims !== v.term.cols + 'x' + v.term.rows) scheduleFit(); }
   }
@@ -797,18 +890,133 @@ export async function mountTerminal(container, api, options = {}) {
     active = id;
     renderDesk();
   }
+  function renderControl(v) {
+    if (stopped || v.dead) return;
+    if (v.term) {
+      v.term.options.disableStdin = !canInput(v);
+      v.term.options.cursorBlink = canInput(v);
+    }
+    updateCaption(v);
+    renderDesk();
+  }
+
+  function syncControl(v, r, token = null) {
+    if (!sharedId(v.s) || !Number.isSafeInteger(r.controlEpoch) || r.controlEpoch < v.s.controlEpoch) return;
+    if (r.controlEpoch === v.s.controlEpoch && !token) return;
+    if (v.controlToken && !token) {
+      if (!v.controlBusy) notify(name(v.s) + ' 的输入权已变更，本窗口已回到只读观察。');
+      v.inputParts = [];
+      v.inputLength = 0;
+      v.ownedTicket = null;
+    }
+    v.s.controlEpoch = r.controlEpoch;
+    v.s.controlMode = r.controlMode;
+    v.controlToken = token;
+    v.controlOffset = r.controlOffset ?? 0;
+    v.size = null;
+    syncDevice(v.s, r);
+    if (r.terminalState) v.s.terminalState = r.terminalState;
+    renderControl(v);
+  }
+
+  async function releaseControl(v) {
+    const target = targetOf(v);
+    if (await v.inputDrain === false) throw Error('请先核对未确认送达的输入，再交还 AI。');
+    await Promise.allSettled(v.writes);
+    return api('terminal.releaseControl', target);
+  }
+
+  async function changeControl(v, replace = false) {
+    if (v.controlBusy || v.dead || stopped || !live(v.s)) return false;
+    const release = !!v.controlToken;
+    const controlEpoch = v.s.controlEpoch;
+    if (!release && v.s.controlMode === 'manual' && !replace) {
+      const question = el('p', '', '另一窗口正在接管 ' + name(v.s) + '。确认后，原窗口将回到只读观察，只有本窗口可以输入。');
+      showModal(root, '将输入权转到本窗口', question, [
+        ['取消', d => d.close()],
+        ['确认接管', d => {
+          d.close();
+          if (v.s.controlEpoch === controlEpoch) changeControl(v, true);
+          else notify('输入权已变更，请重新确认。');
+        }, 'et-primary']
+      ]);
+      return false;
+    }
+    v.controlBusy = true;
+    renderControl(v);
+    try {
+      if (release) {
+        const result = await releaseControl(v);
+        syncControl(v, result);
+        if (result.controlEpoch === v.s.controlEpoch) notify('已交还 AI，本窗口继续只读观察。');
+      } else {
+        const result = await api('terminal.takeControl', { id: v.s.id, controlEpoch, ...(replace ? { replace: true } : {}) });
+        if (!result.controlToken) throw Error('未取得输入权，请刷新共享终端。');
+        if (stopped || v.dead) {
+          await api('terminal.releaseControl', { id: v.s.id, controlToken: result.controlToken });
+          return false;
+        }
+        syncControl(v, result, result.controlToken);
+        if (v.controlToken === result.controlToken) notify('已接管输入。完成操作后请点击「交还 AI」。');
+      }
+      return true;
+    } catch (error) { err(error); return false; }
+    finally {
+      if (!stopped && !v.dead && v.controlToken && activeView() === v) v.term?.focus();
+      v.controlBusy = false;
+      renderControl(v);
+    }
+  }
+
   function updateCaption(v) {
     const s = v.s;
     const login = user(s);
+    const vrp = isVrp(s);
     const current = s.effectiveUser || (s.terminalState || sharedId(s) ? '待核验' : login);
-    v.address.textContent = (host(s.hostId)?.address || '') + ' · 登录 ' + login + ' · 当前 ' + current;
+    v.address.textContent = (host(s.hostId)?.address || '') + ' · 登录 ' + login +
+      (vrp ? ' · 华为 VRP ' + (s.view || '') : ' · 当前 ' + current);
+    v.address.title = v.address.textContent;
     v.meta.title = s.promptIssue || '';
     v.meta.textContent = !live(s)
       ? '已结束'
+      : vrp ? deviceStatus(s)
       : s.awaitingInitialPrompt
         ? '等待登录提示符'
-        : ({ starting: '正在初始化', editing: '人工输入中', busy: '执行中', private: '正在认证', closed: '已结束' }[s.terminalState] ||
+        : ({ starting: '正在初始化', editing: sharedId(s) ? '输入未完成' : '人工输入中', busy: '执行中', private: '正在认证', closed: '已结束' }[s.terminalState] ||
           (sharedId(s) ? '共享终端' : '已连接'));
+    if (v.control) {
+      const other = !v.controlToken && s.controlMode === 'manual';
+      v.control.hidden = v.mode.hidden = !live(s);
+      v.control.disabled = v.controlBusy || !Number.isSafeInteger(s.controlEpoch);
+      v.control.textContent = v.controlToken ? '交还 AI' : other ? '转到本窗口' : '接管输入';
+      v.mode.textContent = v.controlBusy ? '正在切换…' : v.controlToken
+        ? (canInput(v) ? '人工接管' : '同步输出中…') : other ? '只读观察 · 其他窗口接管' : '只读观察';
+      v.mode.title = v.controlToken ? '人工接管期间 AI 暂停输入' : '可查看、选中复制和查找输出。接管后才会向终端发送输入。';
+      v.mode.classList.toggle('et-manual', !!v.controlToken);
+    }
+  }
+  function showCommands(v) {
+    const list = el('div', 'et-command-history');
+    for (const entry of v.recentCommands.toReversed()) {
+      const item = el('section');
+      item.append(el('strong', '', entry.user), el('pre', '', commandText(entry.command)));
+      list.append(item);
+    }
+    showModal(root, '最近发出的对话命令 · ' + name(v.s), list);
+  }
+  function updateCommands(v, entries) {
+    if (!v.commandBar || !entries?.length) return;
+    v.recentCommands = entries;
+    const latest = entries.at(-1);
+    v.commandUser.textContent = latest.user;
+    const text = commandText(latest.command);
+    v.commandLine.textContent = text.replaceAll('\n', ' ↵ ');
+    v.commandLine.title = text;
+    v.commandButton.textContent = '查看记录 (' + entries.length + ')';
+    if (v.commandBar.hidden) {
+      v.commandBar.hidden = false;
+      scheduleFit();
+    }
   }
   function view(s) {
     const id = s.id;
@@ -825,9 +1033,22 @@ export async function mountTerminal(container, api, options = {}) {
       s, pane, cap, screen, address, meta, term: null, fit: null, cursor: 0, lastOutput: null,
       readBusy: false, resizeBusy: false, dead: false,
       elevation: s.elevation || null, ownedTicket: null, elevationEpoch: 0, elevationBusy: false,
-      inputParts: [], inputLength: 0, inputTimer: null, inputBusy: false,
+      inputParts: [], inputLength: 0, inputDrain: null, writes: new Set(),
+      controlBusy: false, controlToken: null, controlOffset: 0,
       readTimer: null, readDelay: 90, size: null, readEnded: false
     };
+    if (sharedId(s)) {
+      v.mode = el('span', 'et-mode');
+      v.control = btn('', () => changeControl(v), 'et-control');
+      cap.lastElementChild.before(v.mode, v.control);
+      v.commandBar = el('div', 'et-command-bar');
+      v.commandBar.hidden = true;
+      v.commandUser = el('span', 'et-command-user');
+      v.commandLine = el('code', 'et-command-line');
+      v.commandButton = btn('', () => showCommands(v), 'et-command-button');
+      v.commandBar.append(el('span', '', '最近命令'), v.commandUser, v.commandLine, v.commandButton);
+      screen.before(v.commandBar);
+    }
     updateCaption(v);
     pane.onpointerdown = () => focused(id);
     pane.ondragover = e => { if (e.dataTransfer.types.includes('application/x-dsh-terminal')) e.preventDefault(); };
@@ -845,41 +1066,43 @@ export async function mountTerminal(container, api, options = {}) {
   }
 
   function queueInput(v, data) {
-    if (stopped || v.dead || v.screen.hidden || v.pane.hidden || !live(v.s) || !data.length) return;
+    if (!canInput(v) || v.screen.hidden || v.pane.hidden || !data.length) return;
     if (v.inputLength + data.length > 512 * 1024) { notify('待发送的输入过多，请等待当前输入发送完成。'); return; }
     v.inputParts.push(data);
     v.inputLength += data.length;
-    if (!v.inputBusy && !v.inputTimer) flushInput(v);
+    v.inputDrain ??= flushInput(v);
   }
   function ended(v) {
     v.readEnded = true;
     v.s.state = 'closed';
-    v.meta.textContent = '已结束';
+    v.controlToken = null;
+    updateCaption(v);
     if (passwordView === v) closePasswordMenu();
     if (activeView() === v) passwordBtn.disabled = true;
     if (v.term) { v.term.options.disableStdin = true; v.term.options.cursorBlink = false; }
   }
   async function flushInput(v) {
-    clearTimeout(v.inputTimer);
-    v.inputTimer = null;
-    if (v.inputBusy || !v.inputLength || v.dead || stopped) return;
-    const merged = new Uint8Array(v.inputLength);
-    let at = 0;
-    for (const part of v.inputParts) { merged.set(part, at); at += part.length; }
-    v.inputParts = [];
-    v.inputLength = 0;
-    v.inputBusy = true;
+    const target = targetOf(v);
     try {
-      for (let off = 0; off < merged.length; off += 16384) {
-        await api('terminal.input', { id: v.s.id, data: b64(merged.subarray(off, off + 16384)) });
+      while (v.inputLength) {
+        const merged = new Uint8Array(v.inputLength);
+        let at = 0;
+        for (const part of v.inputParts) { merged.set(part, at); at += part.length; }
+        v.inputParts = [];
+        v.inputLength = 0;
+        for (let off = 0; off < merged.length; off += 16384) {
+          if (target.controlToken ? v.controlToken !== target.controlToken : v.dead || stopped) return false;
+          await api('terminal.input', { ...target, data: b64(merged.subarray(off, off + 16384)) });
+        }
       }
+      return true;
     } catch (e) {
       v.inputParts = [];
       v.inputLength = 0;
       notify('输入发送状态未知，未重发。' + (e?.message || e));
+      return false;
     } finally {
-      v.inputBusy = false;
-      if (v.inputLength && !v.dead && !stopped) v.inputTimer = setTimeout(() => flushInput(v), 0);
+      v.inputDrain = null;
     }
   }
 
@@ -890,10 +1113,10 @@ export async function mountTerminal(container, api, options = {}) {
     catch { notify('选区已保留。请按 Ctrl+Shift+C 或使用浏览器复制。'); }
   }
   function paste(v, raw) {
-    if (!raw || !live(v.s) || stopped || v.dead) return;
+    if (!raw || !canInput(v)) return;
     const text = raw.replace(/\r\n?/g, '\n');
     if (/[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]/.test(text)) { notify('剪贴板含不可见控制字符，已取消粘贴。'); return; }
-    const send = t => { v.term.focus(); v.term.paste(t); };
+    const send = t => { if (canInput(v)) { v.term.focus(); v.term.paste(t); } };
     if (!text.includes('\n')) { send(text); return; }
     const wrap = el('div');
     wrap.append(el('p', '', '目标 ' + user(v.s) + '@' + name(v.s) + '。多行内容可能逐行执行。'), el('pre', 'et-paste', text));
@@ -911,15 +1134,26 @@ export async function mountTerminal(container, api, options = {}) {
     v.readBusy = true;
     try {
       const elevationEpoch = v.elevationEpoch;
-      const r = await api('terminal.read', { id: v.s.id, offset: v.cursor });
+      const r = await api('terminal.read', { ...targetOf(v), offset: v.cursor,
+        ...(v.recentCommands ? {lastCommandId: v.recentCommands.at(-1).id} : {}) });
       if (stopped || v.dead) return;
       const next = Number(r.offset ?? r.cursor);
       if (!Number.isSafeInteger(next) || next < 0) throw Error('终端输出偏移无效');
+      // Apply revocation before rendering data: xterm may synchronously
+      // answer device queries embedded in the remote output.
+      syncControl(v, r);
       if (r.reset || r.truncated) { v.term.reset(); notify(name(v.s) + ' 的部分早期输出已超过缓冲区，只显示保留的记录。'); }
       if (r.data) await new Promise(resolve => v.term.write(bytes(r.data), resolve));
+      if (stopped || v.dead) return;
+      const caughtUp = v.cursor < v.controlOffset && next >= v.controlOffset;
+      v.cursor = next;
+      if (caughtUp) renderControl(v);
+      if (r.controlEpoch < v.s.controlEpoch) return;
+      updateCommands(v, r.recentCommands);
       if (!v.elevationBusy && elevationEpoch === v.elevationEpoch) {
         const prevEff = v.s.effectiveUser;
-        const changed = v.s.terminalState!==r.terminalState || v.s.cwd!==r.cwd ||
+        const changed = syncDevice(v.s, r) || v.s.terminalState!==r.terminalState || v.s.cwd!==r.cwd ||
+          (isVrp(v.s) && v.s.awaitingInitialPrompt !== (r.awaitingInitialPrompt === true)) ||
           JSON.stringify(v.s.task)!==JSON.stringify(r.task);
         v.s.cwd=r.cwd;
         v.s.task=r.task;
@@ -930,12 +1164,13 @@ export async function mountTerminal(container, api, options = {}) {
         if (r.terminalState) v.s.terminalState = r.terminalState;
         if (!v.elevation) v.ownedTicket = null;
         else if (v.elevation.ticket) v.ownedTicket = v.elevation.ticket;
+        const refresh = changed || prevEff !== v.s.effectiveUser;
+        if (refresh) updateCaption(v);
         if (activeView() === v) {
           renderElevation();
-          if (changed || prevEff !== v.s.effectiveUser) { updateCaption(v); renderInspector(); }
+          if (refresh) renderInspector();
         }
       }
-      v.cursor = next;
       v.readDelay = r.data ? 30 : 180;
       if (r.state && !live({ state: r.state })) {
         if (r.data) { v.s.state = r.state; v.readDelay = 0; }
@@ -949,9 +1184,10 @@ export async function mountTerminal(container, api, options = {}) {
         try {
           const listing = await api('terminal.list', {});
           const items = Array.isArray(listing) ? listing : listing.sessions;
-          if (!stopped && !v.dead && Array.isArray(items) && !items.some(s => s.id === v.s.id && live(s))) {
-            ended(v);
-            renderDesk();
+          if (!stopped && !v.dead && Array.isArray(items)) {
+            const current = items.find(s => s.id === v.s.id && live(s));
+            if (current) syncControl(v, current);
+            else { ended(v); renderDesk(); }
           }
         } catch { /* The control connection may itself be unavailable. */ }
       }
@@ -963,7 +1199,8 @@ export async function mountTerminal(container, api, options = {}) {
 
   function startView(v) {
     v.term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: canInput(v),
+      disableStdin: !canInput(v),
       scrollback: 6000,
       fontSize: 13.5,
       fontFamily: '"JetBrains Mono","Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace',
@@ -974,7 +1211,12 @@ export async function mountTerminal(container, api, options = {}) {
     v.fit = new FitAddon();
     v.term.loadAddon(v.fit);
     v.term.open(v.screen);
-    v.term.onData(t => queueInput(v, encoder.encode(t)));
+    v.term.onData(t => {
+      // A shared view is not the remote foreground process. Moving focus
+      // between its toolbar and canvas must not create a pending shell line.
+      if (sharedId(v.s) && (t === '\x1b[I' || t === '\x1b[O')) return;
+      queueInput(v, encoder.encode(t));
+    });
     v.term.onBinary(t => queueInput(v, Uint8Array.from(t, c => c.charCodeAt(0) & 255)));
     v.term.attachCustomKeyEventHandler(e => {
       if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && v.term.hasSelection()) {
@@ -982,12 +1224,20 @@ export async function mountTerminal(container, api, options = {}) {
         return false;
       }
       if (e.type === 'keydown' && e.key === 'Escape' && e.shiftKey) { e.preventDefault(); newButton.focus(); return false; }
-      return true;
+      if (e.type === 'keydown' && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        v.control && !v.controlToken && !v.controlBusy && live(v.s)) {
+        notify('本窗口只读观察中。需要输入时，请点击「' + v.control.textContent + '」。');
+      }
+      return canInput(v);
     });
     v.screen.addEventListener('pointerup', e => { if (e.button === 0) setTimeout(() => { if (!stopped && !v.dead) copySelection(v); }, 0); }, { signal });
-    v.screen.addEventListener('paste', e => { if (e.clipboardData) { e.preventDefault(); e.stopImmediatePropagation(); paste(v, e.clipboardData.getData('text/plain')); } }, { capture: true, signal });
+    v.screen.addEventListener('paste', e => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (canInput(v) && e.clipboardData) paste(v, e.clipboardData.getData('text/plain'));
+    }, { capture: true, signal });
     v.screen.addEventListener('contextmenu', async e => {
-      if (e.shiftKey) return;
+      if (e.shiftKey || !canInput(v)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       focused(tabId(v));
@@ -1000,7 +1250,6 @@ export async function mountTerminal(container, api, options = {}) {
 
   function destroy(v) {
     v.dead = true;
-    clearTimeout(v.inputTimer);
     clearTimeout(v.readTimer);
     v.term?.dispose();
     if (v.fileDialog?.open) v.fileDialog.close();
@@ -1018,10 +1267,12 @@ export async function mountTerminal(container, api, options = {}) {
     if (active === id) active = visible[0] || descriptors[0]?.id || null;
     if (active && !visible.includes(active)) visible.push(active);
   }
-  function askClose(id) {
+  async function askClose(id) {
     const v = terminals.get(id);
-    if (!v) return;
+    if (!v || v.controlBusy) return;
     if (sharedId(v.s)) {
+      if (v.controlToken && live(v.s) && !await changeControl(v)) return;
+      if (stopped || v.dead) return;
       discardView(id);
       renderDesk();
       notify('已离开共享终端视图。连接仍保持存活，可从「活动连接」或授权中心随时返回。');
@@ -1089,7 +1340,7 @@ export async function mountTerminal(container, api, options = {}) {
     }
     for (const h of snap.hosts) {
       if (activeScope && !showAllScopes && h.envId !== activeScope) continue;
-      if (![h.name, h.address].join(' ').toLowerCase().includes(hostFilter)) continue;
+      if (![h.name, h.address, isVrp(h) ? '华为 VRP 交换机' : 'Linux Bash'].join(' ').toLowerCase().includes(hostFilter)) continue;
       const group = h.envId || '';
       if (!groups.has(group)) groups.set(group, []);
       groups.get(group).push(h);
@@ -1100,7 +1351,7 @@ export async function mountTerminal(container, api, options = {}) {
       details.append(el('summary', '', envName(envId) + ' (' + items.length + ')'));
       for (const h of items) {
         const b = btn(h.name, () => chooseHost(h.id), 'et-host');
-        b.append(el('small', '', h.address + ':' + h.port));
+        b.append(el('small', '', h.address + ':' + h.port + (isVrp(h) ? ' · 华为 VRP' : '')));
         details.append(b);
       }
       tree.append(details);
@@ -1143,7 +1394,7 @@ export async function mountTerminal(container, api, options = {}) {
     const form = el('div', 'et-form');
     const hs = el('select');
     const logins = el('select');
-    for (const h of snap.hosts) hs.add(new Option(h.name + ' · ' + h.address, h.id));
+    for (const h of snap.hosts) hs.add(new Option(h.name + ' · ' + h.address + (isVrp(h) ? ' · 华为 VRP' : ''), h.id));
     if (fixed) hs.value = fixed.id;
     const fill = () => {
       const h = host(hs.value);
@@ -1173,6 +1424,7 @@ export async function mountTerminal(container, api, options = {}) {
   }
 
   function quick(v) {
+    if (!canInput(v)) return;
     const h = host(v.s.hostId);
     const list = el('div', 'et-q-list');
     const choices = (snap.shortcuts || []).filter(q => scopeMatches(q.scope, h));
@@ -1210,6 +1462,7 @@ export async function mountTerminal(container, api, options = {}) {
 
   async function files(v, switched = false) {
     if (!v || v.dead || !live(v.s)) return;
+    if (isVrp(v.s)) { notify('华为 VRP 终端暂不支持文件交换。'); return; }
     if (v.fileDialog?.open) { v.fileDialog.focus(); return; }
     const profile = host(v.s.hostId)?.elevation;
     const eligible = v.elevation?.phase === 'verified' && v.s.effectiveUser === profile?.user && profile?.user !== user(v.s);
@@ -1412,7 +1665,12 @@ export async function mountTerminal(container, api, options = {}) {
     scope.abort();
     clearTimeout(fitTimer);
     observer.disconnect();
-    for (const v of terminals.values()) destroy(v);
+    for (const v of terminals.values()) {
+      // Route changes cannot wait for the network. A failed release (e.g.
+      // unfinished line) remains recoverable via “转到本窗口” on reopen.
+      if (v.controlToken && !v.controlBusy) releaseControl(v).catch(() => {});
+      destroy(v);
+    }
     for (const d of root.querySelectorAll('dialog[open]')) d.close();
     root.remove();
   }
@@ -1450,7 +1708,7 @@ export async function mountTerminal(container, api, options = {}) {
         continue;
       }
       try {
-        const attached = await api('terminal.attachManaged', { connectionId: id, cols: 80, rows: 24 });
+        const attached = await api('terminal.attachManaged', { connectionId: id });
         if (stopped) return teardown;
         if (!attached?.id || sharedId(attached) !== id) throw Error('返回的终端与所选对话连接不匹配');
         const chatLabel = connection.chatLabel || snap.chats?.find(c => c.id === connection.chatId)?.label || connection.chatId;

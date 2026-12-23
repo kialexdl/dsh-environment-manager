@@ -8,6 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {EnvironmentService} from '../lib/service.mjs';
 import {SSHTransport} from '../lib/transport.mjs';
 import {localEndpoint} from './fixtures/loopback-shell.mjs';
+import {takeControl} from './fixtures/shared-owner.mjs';
 import {TextRun,waitSettings} from '../lib/text-run.mjs';
 
 test('stream matcher handles fragmented UTF-8 and terminal controls, and keeps the tail after truncation',async()=>{
@@ -100,17 +101,21 @@ for(const backend of ['node','native']){
     await assert.rejects(reply(hidden,{text:'demo',enter:true}),/回显|私密/);
     assert.equal(decisions,approvedBefore,'no hidden answer is presented to the approval UI');
     const hiddenTty=await service.human('terminal.attachManaged',{connectionId:submitted.connectionId});
-    await service.human('terminal.input',{id:hiddenTty.id,data:Buffer.from('local-only\r').toString('base64')});
+    const privateOwner=await takeControl(service,hiddenTty.id);
+    await service.human('terminal.input',{...privateOwner,data:Buffer.from('local-only\r').toString('base64')});
     for(let i=0;i<100 && service.transport.textTerminal('chat','one','login').sharedShell.state!=='ready';i++)await delay(20);
+    await service.human('terminal.releaseControl',privateOwner);
     const handoff=await run("read -r -p 'Team: ' hand; printf '%s' \"$hand\" > owner-answer",{expect_end_str:'Team: '});
     const terminal=await service.human('terminal.attachManaged',{connectionId:reset.connectionId});
-    await service.human('terminal.input',{id:terminal.id,data:Buffer.from('human\r').toString('base64')});
+    const owner=await takeControl(service,terminal.id);
+    await service.human('terminal.input',{...owner,data:Buffer.from('human\r').toString('base64')});
     await assert.rejects(reply(handoff,{text:'2',enter:true}),/变化/);
     for(let i=0;i<50;i++){
       try {if(await readFile(join(directory,'owner-answer'),'utf8')==='human')break;}catch{}
       await delay(20);
     }
     assert.equal(await readFile(join(directory,'owner-answer'),'utf8'),'human');
+    await service.human('terminal.releaseControl',owner);
     assert.equal((await run('pwd')).connectionId,terminal.id);
     assert.deepEqual(endpoint.events,{logins:1,shells:1});
   });

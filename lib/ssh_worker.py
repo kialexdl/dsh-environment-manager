@@ -146,7 +146,11 @@ def disconnect(sock, session):
 
 
 class Remote:
-    def __init__(self, target):
+    def __init__(self, target, terminal_type=None):
+        terminal_type = terminal_type if terminal_type is not None else target.get("terminalType", "bash")
+        if terminal_type not in ("bash", "vrp") or target.get("terminalType", terminal_type) != terminal_type:
+            raise ValueError("终端类型无效或与目标不一致")
+        self.device_shell = terminal_type == "vrp"
         self.sock, self.session, key = handshake(target["address"], target["port"])
         if not pin_matches(target["hostKey"], key):
             disconnect(self.sock, self.session)
@@ -157,6 +161,13 @@ class Remote:
         self.files = {}
         self.exchange = None
         self.next_keepalive = time.monotonic() + 25
+        try:
+            self.authenticate(target)
+        except Exception:
+            disconnect(self.sock, self.session)
+            raise
+
+    def authenticate(self, target):
         user = target["user"].encode()
         cred = target["credential"]
         if cred["type"] == "key":
@@ -179,22 +190,29 @@ class Remote:
         return result
 
     def create_shell(self, size):
-        guard = Guard(self, ssh, emit)
-        channel = guard.open(size)
-        if channel:
-            self.guard = guard
-            return channel
+        # Guard.open itself sends exec. A VRP connection cannot survive that probe.
+        if not self.device_shell:
+            guard = Guard(self, ssh, emit)
+            channel = guard.open(size)
+            if channel:
+                self.guard = guard
+                return channel
         channel = self.channel()
         try:
             ok(ssh.channel_request_pty_ex(channel, b"xterm-256color", 14, None, 0,
                                          size["cols"], size["rows"], 0, 0), "分配终端")
-            if size.get("startup"):
+            if not self.device_shell and size.get("startup"):
                 cmd = size["startup"].encode()
                 ok(ssh.channel_process_startup(channel, b"exec", 4, cmd, len(cmd)), "启动交互终端")
             else:
                 ok(ssh.channel_process_startup(channel, b"shell", 5, None, 0), "启动终端")
             return channel
         except Exception:
+            # A refused device shell can leave the session channel open without
+            # acknowledging CHANNEL_CLOSE. Do not spend the entire login timeout
+            # waiting for a peer we are about to disconnect.
+            if self.device_shell:
+                ssh.session_set_blocking(self.session, 0)
             ssh.channel_free(channel)
             raise
 
@@ -414,6 +432,11 @@ class Remote:
 
     def command(self, req):
         op = req["op"]
+        if self.device_shell:
+            if op == "run.input" and req.get("action") == "drainOwner":
+                return None  # No helper at handback.
+            if op not in ("input", "resize"):
+                raise ConnectionFailure("SSH_UNSUPPORTED", "网络设备终端不支持此操作")
         if self.shell and op in ("run.input", "input", "resize", "switch.begin", "switch.state", "switch.password", "terminal.pastePassword", "switch.identity", "switch.foreground", "switch.end"):
             if self.guard:
                 return self.guard.command(req)
@@ -456,13 +479,29 @@ def main():
     if first is None or first.get("op") != "connect":
         raise ValueError("缺少首次连接帧")
     try:
-        remote = Remote(first.pop("target"))
+        remote = Remote(first.pop("target"), first.get("terminalType"))
     except HostKeyMismatch as exc:
         emit(id=first["id"], error=str(exc), code="HOST_KEY_MISMATCH", **exc.observation)
         return
+    try:
+        serve(remote, first)
+    finally:
+        if remote.shell:
+            ssh.channel_free(remote.shell)
+        if remote.sftp:
+            ssh.sftp_shutdown(remote.sftp)
+        disconnect(remote.sock, remote.session)
+
+
+def serve(remote, first):
     if first.get("human"):
-        remote.shell = remote.create_shell(first)
-    emit(id=first["id"], result={"connected": True})
+        try:
+            remote.shell = remote.create_shell(first)
+        except OSError:
+            if not remote.device_shell:
+                raise
+            raise ConnectionFailure("SSH_PTY", "SSH 认证成功，但无法打开网络设备终端。请检查设备端登录会话数量和交互通道状态") from None
+    emit(id=first["id"], result={"connected": True, "guarded": remote.guard is not None})
     requests = queue.Queue(64)
     def reader():
         try:
@@ -489,11 +528,6 @@ def main():
             # A transport error cannot be retried transparently after dispatch.
             if ssh.session_last_errno(remote.session) in (-7, -13, -30, -43):
                 break
-    if remote.shell:
-        ssh.channel_free(remote.shell)
-    if remote.sftp:
-        ssh.sftp_shutdown(remote.sftp)
-    disconnect(remote.sock, remote.session)
 
 
 if __name__ == "__main__":

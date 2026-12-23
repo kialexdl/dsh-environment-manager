@@ -1,5 +1,6 @@
-"""Guard private password entry on an operator-owned Linux pseudo-terminal."""
+"""Guard private password entry and task-bound keyboard input on a Linux PTY."""
 import base64
+from collections import namedtuple
 import fcntl
 import json
 import os
@@ -7,6 +8,7 @@ import pty
 import re
 import select
 import signal
+import stat
 import struct
 import sys
 import termios
@@ -317,11 +319,332 @@ class RunInput:
             return 'partial' if sent else False
         return True
 
-def main(command, cols, rows, launcher='', interactive=False, hello=None):
+# A raw editor and a password reader may both disable echo. Refuse credentials
+# and nested shells even when their mode resembles an interactive application.
+private_line = re.compile(
+    r'(?:pass(?:word|phrase)(?:\s+for\s+[^:：\n]{1,120})?|passwort|mot de passe|contraseña|'
+    r'one[- ]time (?:code|password)|verification code|密[码碼]|口令|验证码)\s*[:：?？]?\s*$', re.I)
+private_program = re.compile(
+    r'^(?:.*sh(?:[0-9.]+)?|busybox|su|sudo(?:edit)?|doas|runuser|pkexec|login|passwd|'
+    r'chpasswd|chage|pinentry(?:-.*)?|ssh-agent|ssh-add|gpg-agent)$', re.I)
+Process = namedtuple('Process', 'parent group session tty foreground start device inode threads name')
+KeyTarget = namedtuple('KeyTarget', 'mode shell uid owner chain device inode attrs only_interrupt')
+
+def keyboard_process(pid, uid):
+    """Kernel process identity. Never trust an application title or its argv."""
+    path = '/proc/%d/' % pid
+    with open(path+'stat', 'rb') as source:
+        fields = source.read().rsplit(b') ', 1)[1].split()
+    if fields[0] in (b'Z', b'X', b'T', b't'):
+        raise ValueError()
+    with open(path+'status', 'rb') as source:
+        uids = next((line.split()[1:] for line in source if line.startswith(b'Uid:')), ())
+    if [int(value) for value in uids] != [uid]*4:
+        raise ValueError()
+    exe = os.stat(path+'exe')
+    name = os.path.basename(os.readlink(path+'exe'))
+    if name.endswith(' (deleted)'):
+        raise ValueError()
+    return Process(*map(int, fields[1:6]), int(fields[19]), exe.st_dev, exe.st_ino, int(fields[17]), name)
+
+def blocking_call(pid, waiting_for=None):
+    """Check a Linux blocking read(0) or a launcher waiting for one exact child.
+
+    A canonical PTY can queue whole commands for Bash if the child never reads.
+    No syscall proof on this kernel means interrupt-only for canonical input.
+    """
+    arch = os.uname().machine
+    if arch in ('x86_64', 'amd64'):
+        read, wait4 = 0, 61
+    elif arch in ('aarch64', 'riscv64', 'loongarch64'):
+        read, wait4 = 63, 260
+    elif arch in ('i386', 'i486', 'i586', 'i686', 'armv6l', 'armv7l', 's390x', 'ppc64le', 'ppc64'):
+        read, wait4 = 3, 114
+    else:
+        return False
+    expected = (read, 0) if waiting_for is None else (wait4, waiting_for)
+    try:
+        with open('/proc/%d/syscall' % pid, 'rb') as source:
+            call = source.read().split()
+        return len(call) >= 3 and (int(call[0]), int(call[1], 0)) == expected
+    except (OSError, ValueError):
+        return False
+
+class TaskKeyboard:
+    """One single-use proof per live foreground target, held by this guard."""
+    def __init__(self, terminal, run_input):
+        self.terminal = terminal
+        self.run_input = run_input
+        self.reset()
+
+    def reset(self):
+        self.run_id = self.proof = self.target = None
+
+    def inspect(self, run_id, data, tail):
+        if (not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id) or
+                self.run_id not in (None, run_id) or not isinstance(data, dict)):
+            return {'reason': '前台任务已变化'}
+        mode, shell, uid = data.get('mode'), data.get('shellPid'), data.get('uid')
+        if (type(shell) is not int or not 0 < shell <= 0x7fffffff or type(uid) is not int or
+                not 0 <= uid < 0xffffffff or mode not in ('native', 'isolated')):
+            return {'reason': '未核实当前命令行和账号'}
+        if private_line.search(current_line(tail.rstrip(b'\r\n'))):
+            return {'reason': '疑似私密输入，请在共享终端处理'}
+        isolated = mode == 'isolated'
+        if self.run_input.run_id != (run_id if isolated else None):
+            return {'reason': '当前输入通道与任务不匹配'}
+        dest = self.run_input.master if isolated else self.terminal
+        group = os.tcgetpgrp(self.terminal)
+        if group <= 0 or group == shell:
+            return {'reason': '未发现独立的前台程序，不能向命令行发送按键'}
+        owner = keyboard_process(shell, uid)
+        if owner.name != 'bash' or not owner.tty or owner.foreground != group:
+            return {'reason': '前台进程、终端或账号与本次任务不匹配'}
+        if any(p != group and os.getpgid(p) == group for p in process_children(shell)):
+            return {'reason': '无法确定唯一的前台输入程序'}
+        # A launcher may be waiting for its editor. Follow only an unambiguous
+        # single-threaded wait4(child) chain, never a pipeline or nested shell.
+        parent, pid, chain = shell, group, []
+        for _ in range(4):
+            child = keyboard_process(pid, uid)
+            if child[:5] != (parent, group, owner.session, owner.tty, group):
+                return {'reason': '前台进程与原终端不匹配'}
+            if private_program.fullmatch(child.name):
+                return {'reason': '前台可能为命令行或认证程序，请在共享终端核对'}
+            chain.append((pid, child))
+            children = [p for p in process_children(pid) if os.getpgid(p) == group]
+            if not children:
+                break
+            if len(children) != 1 or child.threads != 1 or not blocking_call(pid, children[0]):
+                return {'reason': '未核实上级进程正在等待唯一的前台程序'}
+            parent, pid = pid, children[0]
+        else:
+            return {'reason': '前台进程嵌套过深，无法确认按键接收方'}
+        stdin = os.stat('/proc/%d/fd/0' % pid)
+        same_tty = (os.path.samestat(stdin, os.fstat(self.run_input.slave)) if isolated
+                    else stdin.st_rdev == owner.tty)
+        if not stat.S_ISCHR(stdin.st_mode) or not same_tty:
+            return {'reason': '程序的标准输入未连接到本次任务终端'}
+        attrs = termios.tcgetattr(dest)
+        echo = bool(attrs[3] & termios.ECHO)
+        canonical = bool(attrs[3] & termios.ICANON)
+        if canonical and not echo:
+            return {'reason': '程序已关闭输入回显，请在共享终端处理私密输入'}
+        only_interrupt = canonical and not isolated and not blocking_call(pid)
+        if only_interrupt and not (attrs[3] & termios.ISIG and attrs[6][termios.VINTR] == b'\x03'):
+            return {'reason': '未确认前台程序正在读取终端，无法安全发送中断键'}
+        target = KeyTarget(mode, shell, uid, owner, chain, stdin.st_dev, stdin.st_ino, attrs, only_interrupt)
+        # Expose only the executable basename, never argv, environment or a path.
+        program = child.name if re.fullmatch(r'[a-zA-Z0-9_.+-]{1,128}', child.name) else None
+        return {'target': target, 'pid': pid, 'program': program, 'echo': echo, 'canonical': canonical,
+                'interruptOnly': only_interrupt}
+
+    def state(self, run_id, data, tail):
+        try:
+            result = self.inspect(run_id, data, tail)
+        except (OSError, ValueError, IndexError, KeyError, TypeError, termios.error):
+            result = {'reason': '无法从远端 /proc 核实前台程序和输入通道，请在共享终端处理'}
+        target = result.pop('target', None)
+        if target is None:
+            self.target = self.proof = None
+        else:
+            if target != self.target:
+                self.target, self.run_id, self.proof = target, run_id, os.urandom(16).hex()
+            result['proof'] = self.proof
+            if result['interruptOnly']:
+                result['reason'] = '未从 /proc 核实程序正在读取标准输入，当前仅可单独发送 Ctrl+C'
+        return result
+
+    def send(self, run_id, data, tail):
+        if (not self.proof or not isinstance(data, dict) or data.get('proof') != self.proof or
+                run_id != self.run_id):
+            return False
+        target = self.target
+        self.proof = self.target = None
+        try:
+            raw = base64.b64decode(data.get('bytes'), validate=True)
+            if (not 0 < len(raw) <= 1024 or b'\r' in raw[:-1] or b'\n' in raw or
+                    (len(raw) != 1 and any(k in raw for k in (b'\x03', b'\x04', b'\x1a')))):
+                return False
+            now = self.inspect(run_id, data, tail)
+            if now.get('target') != target or (now['interruptOnly'] and raw != b'\x03'):
+                return False
+            dest = self.run_input.master if data['mode'] == 'isolated' else self.terminal
+            attrs = termios.tcgetattr(dest)
+            if attrs != target.attrs:
+                return False
+            # Signal keys belong to the controlling terminal, even if stdin
+            # was redirected. When a raw app disables ISIG it reads them itself.
+            if attrs[3] & termios.ISIG and raw in (b'\x03', b'\x1a'):
+                dest = self.terminal
+                actual = termios.tcgetattr(dest)
+                key = termios.VINTR if raw == b'\x03' else termios.VSUSP
+                if not actual[3] & termios.ISIG or actual[6][key] != raw:
+                    return False
+            blocking = os.get_blocking(dest)
+            try:
+                if blocking:
+                    os.set_blocking(dest, False)
+                group = target.owner.foreground
+                # A scan of /proc can take time on a busy host. Recheck the
+                # actual recipient, including exec in place, just before write.
+                if keyboard_process(now['pid'], target.uid) != target.chain[-1][1]:
+                    return False
+                if raw != b'\x03' and select.select([self.terminal], [], [], 0)[0]:
+                    return False  # unread output could contain a private prompt
+                if os.getpgid(now['pid']) != group or os.tcgetpgrp(self.terminal) != group:
+                    return False
+                # Exactly one write: a partial sequence is never retried on a
+                # potentially different recipient.
+                count = os.write(dest, raw)
+                return True if count == len(raw) else ('partial' if count else False)
+            finally:
+                if blocking:
+                    os.set_blocking(dest, True)
+        except (OSError, ValueError, IndexError, KeyError, TypeError, termios.error):
+            return False
+
+def owns_shell(terminal, data):
+    if not isinstance(data, dict) or data.get('uid') != os.geteuid():
+        return False
+    identity = foreground_identity(terminal, data.get('shellPid'))
+    return bool(identity and identity['effectiveUid'] == os.geteuid())
+
+
+class SwitchedShell:
+    """Private, short-lived rendezvous for a managed Bash under su.
+
+    The guard that owns the inner PTY can verify its children without
+    cross-UID access to their /proc/*/exe, fd/0 or syscall. Only the pipe
+    names exist on disk; both are removed before any code or input is sent.
+    """
+    def __init__(self, terminal):
+        self.terminal = terminal
+        self.reader = self.writer = self.directory = None
+        self.buf = bytearray()
+        self.deadline = 0
+
+    def unlink(self):
+        if self.directory is None:
+            return
+        for name in ('up', 'down'):
+            try:
+                os.unlink(name, dir_fd=self.directory)
+            except OSError:
+                pass
+        try:
+            if os.path.samestat(os.stat(self.path, follow_symlinks=False), os.fstat(self.directory)):
+                os.rmdir(self.path)
+        except OSError:
+            pass
+        os.close(self.directory)
+        self.directory = None
+
+    def close(self):
+        self.unlink()
+        for fd in (self.reader, self.writer):
+            if fd is not None:
+                os.close(fd)
+        self.reader = self.writer = None
+        self.buf.clear()
+
+    def prepare(self, run_id, data):
+        import pwd
+        if not globals().get('guard_source') or not owns_shell(self.terminal, data):
+            return None
+        self.close()
+        self.reservation = run_id
+        self.parent_shell = data['shellPid']
+        try:
+            self.uid = pwd.getpwnam(data['user']).pw_uid
+            if os.geteuid() not in (0, self.uid) and self.uid != 0:
+                return None
+            address = os.urandom(20).hex()
+            self.path = '/tmp/.dsh-pty-'+address
+            os.mkdir(self.path, 0o700)
+            self.directory = os.open(self.path, os.O_DIRECTORY | os.O_NOFOLLOW)
+            for name in ('up', 'down'):
+                os.mkfifo(name, 0o600, dir_fd=self.directory)
+                os.chmod(name, 0o600, dir_fd=self.directory)
+            self.reader = os.open('up', os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=self.directory)
+            if os.geteuid() == 0 and self.uid != 0:
+                for name in ('up', 'down'):
+                    os.chown(name, self.uid, -1, dir_fd=self.directory, follow_symlinks=False)
+                # Target may traverse, never replace or list the entries.
+                os.fchmod(self.directory, 0o711)
+            self.deadline = time.monotonic()+125
+            return {'address': address, 'pid': os.getpid()}
+        except (OSError, ValueError, TypeError, KeyError):
+            self.close()
+            return None
+
+    def foreground(self, pid):
+        try:
+            group = os.tcgetpgrp(self.terminal)
+            if group <= 1 or group == self.parent_shell:
+                return False
+            in_group = False
+            for _ in range(64):
+                if pid <= 1:
+                    break
+                if pid == self.parent_shell:
+                    return in_group and os.tcgetpgrp(self.terminal) == group
+                if pid == group:
+                    in_group = True
+                with open('/proc/%d/stat' % pid, 'rb') as src:
+                    pid = int(src.read().rsplit(b') ', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError, termios.error):
+            pass
+        return False
+
+    def accept(self, cols, rows):
+        try:
+            pid = int(os.read(self.reader, 32))
+            with open('/proc/%d/status' % pid, 'rb') as status:
+                uids = next((line.split()[1:] for line in status if line.startswith(b'Uid:')), ())
+            if ([int(v) for v in uids] != [self.uid]*4 or not self.foreground(pid) or
+                    time.monotonic() >= self.deadline):
+                raise ValueError()
+            self.writer = os.open('down', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=self.directory)
+            self.unlink()
+            self.pid = pid
+            self.write(struct.pack('!III', len(guard_source), cols, rows)+guard_source)
+            return True
+        except (OSError, ValueError):
+            self.close()
+            return False
+
+    def receive(self):
+        block = os.read(self.reader, 65536)
+        if not block:
+            self.close()
+            return
+        self.buf.extend(block)
+        while b'\n' in self.buf:
+            line, _, self.buf = self.buf.partition(b'\n')
+            op, value = json.loads(line)
+            # Identity always comes from the original login's /proc view.
+            if op in ('out', 'inputEcho', 'runInput', 'canSend', 'receipt'):
+                emit(op, value)
+        if len(self.buf) > 65536:
+            raise ValueError('invalid inner terminal frame')
+
+    def write(self, data):
+        if not self.foreground(self.pid):
+            raise ValueError('switched terminal no longer in foreground')
+        until = time.monotonic()+5
+        view = memoryview(data)
+        while view:
+            if not select.select([], [self.writer], [], max(0, until-time.monotonic()))[1]:
+                raise TimeoutError()
+            view = view[os.write(self.writer, view):]
+
+
+def main(command, cols, rows, launcher='', interactive=False, hello=None, nested=False):
     if launcher and not trusted_launcher(launcher):
         return
 
-    if interactive:
+    if interactive and not nested:
         # A host that cannot start the helper is allowed to use a normal SSH shell.
         # No remote shell exists yet, so fallback cannot duplicate a login or input.
         # Terminate any text emitted by the account's SSH rc or login wrapper.
@@ -337,6 +660,8 @@ def main(command, cols, rows, launcher='', interactive=False, hello=None):
             # so publish the fresh slave before Bash reads any site profile.
             os.environ['SSH_TTY'] = os.ttyname(0)
             resize(0, cols, rows)
+        if nested:
+            os.execl('/bin/bash', 'bash', '--noprofile', '--norc', '-pc', command)
         if interactive and not command:
             import pwd
             shell = pwd.getpwuid(os.getuid()).pw_shell or '/bin/sh'
@@ -344,7 +669,9 @@ def main(command, cols, rows, launcher='', interactive=False, hello=None):
         os.execl('/bin/sh', 'sh', '-c', command)
     resize(terminal, cols, rows)
     ticket = SharedPromptTicket(child, command) if interactive else None
-    emit('ready', True)
+    switched = SwitchedShell(terminal)
+    if not nested:
+        emit('ready', True)
     tail = b''
     control = bytearray()
     usable = not interactive
@@ -359,29 +686,68 @@ def main(command, cols, rows, launcher='', interactive=False, hello=None):
     if not interactive and re.match(r"^exec '(?:/[^']*/)?sudo'(?: |$)", command):
         sudo_login = login_user
     run_input = RunInput()
+    keyboard = TaskKeyboard(terminal, run_input)
     last = False
     deadline = time.monotonic()+120
     def challenge():
         return (waiting(terminal, tail, usable and time.monotonic() < deadline, wait_for, command_echo) and
                 credential_matches(tail, sudo_login, wait_for, source, target, login_user))
+    def outputs():
+        return [terminal] + ([run_input.master] if run_input.master is not None else [])
+
+    def forward_output(active):
+        nonlocal tail
+        if terminal in active:
+            try:
+                out = os.read(terminal, 32768)
+            except OSError:
+                return False
+            if not out:
+                return False
+            tail = (tail+out)[-4096:]
+            emit('out', base64.b64encode(out).decode('ascii'))
+        if run_input.master in active:
+            # Echo belongs on the owner's display, never in the model's prompt matcher.
+            echoed = os.read(run_input.master, 32768)
+            if echoed:
+                emit('inputEcho', base64.b64encode(echoed).decode('ascii'))
+        return True
+
+    def drain_owner():
+        # This frame follows the last write on the same ordered stream. Emit
+        # pending PTY echo before acknowledging handback. Do not wait forever
+        # for a quiet interval in a continually repainting program.
+        until = time.monotonic() + 0.25
+        while time.monotonic() < until:
+            active, _, _ = select.select(outputs(), [], [], 0.04)
+            if not active:
+                break
+            if not forward_output(active):
+                return False
+        return True
+
     try:
         while True:
-            readers = [terminal, 0] + ([run_input.master] if run_input.master is not None else [])
-            active, _, _ = select.select(readers, [], [], 0.25 if usable and tail else None)
-            if terminal in active:
-                try:
-                    out = os.read(terminal, 32768)
-                except OSError:
-                    break
-                if not out:
-                    break
-                tail = (tail+out)[-4096:]
-                emit('out', base64.b64encode(out).decode('ascii'))
-            if run_input.master in active:
-                # Input echo belongs on the owner's display, never in the model's prompt matcher.
-                echoed = os.read(run_input.master, 32768)
-                if echoed:
-                    emit('inputEcho', base64.b64encode(echoed).decode('ascii'))
+            if switched.directory is not None and time.monotonic() >= switched.deadline:
+                switched.close()
+            channel = switched.reader
+            readers = outputs() + [0] + ([channel] if channel else [])
+            timeout = 0.25 if (usable and tail) or switched.directory is not None else None
+            active, _, _ = select.select(readers, [], [], timeout)
+            if channel and channel in active:
+                if switched.writer is not None:
+                    switched.receive()
+                    if switched.reader is None:
+                        emit('canSend', False)
+                elif switched.accept(cols, rows):
+                    keyboard.reset()
+                    usable = last = False
+                    tail = b''
+                    if ticket:
+                        ticket.close()
+                    emit('canSend', False)
+            if not forward_output(active):
+                break
             if 0 in active:
                 block = os.read(0, 65536)
                 if not block:
@@ -393,10 +759,38 @@ def main(command, cols, rows, launcher='', interactive=False, hello=None):
                     line, _, rest = control.partition(b'\n')
                     control = bytearray(rest)
                     op, arg = json.loads(line)
+                    if switched.writer is not None and op != 'identity':
+                        if op == 'resize':
+                            cols, rows = arg
+                            resize(terminal, cols, rows)
+                        try:
+                            switched.write(line+b'\n')
+                        except (OSError, ValueError):
+                            # An exit may race a resize or a state query. Never
+                            # replay a failed child frame into the parent Bash.
+                            switched.close()
+                            emit('canSend', False)
+                            if op == 'runInput':
+                                emit('runInput', [arg[0], None])
+                            elif op in ('password', 'paste'):
+                                emit('receipt', [arg[0], False])
+                        continue
+                    if op in ('input', 'begin', 'end', 'password', 'paste'):
+                        keyboard.reset()
                     if op == 'runInput' and interactive:
                         serial, action, run_id, data = arg
-                        if action == 'open':
-                            result = run_input.open(run_id, cols, rows)
+                        if action in ('open', 'close', 'owner', 'reply'):
+                            keyboard.reset()
+                        if action == 'prepareSwitch':
+                            result = switched.prepare(run_id, data)
+                        elif action == 'cancelSwitch':
+                            if switched.directory is not None and switched.reservation == run_id:
+                                switched.close()
+                            result = True
+                        elif action == 'open':
+                            result = None
+                            if owns_shell(terminal, data):
+                                result = run_input.open(run_id, cols, rows)
                         elif action == 'close':
                             if run_input.run_id == run_id:
                                 run_input.close()
@@ -405,6 +799,16 @@ def main(command, cols, rows, launcher='', interactive=False, hello=None):
                             result = run_input.accepts_reply(run_id)
                         elif action in ('owner', 'reply'):
                             result = run_input.reply(run_id, data, owner=action == 'owner')
+                        elif action == 'drainOwner':
+                            keyboard.reset()
+                            result = drain_owner()
+                        elif action == 'keyboardState':
+                            result = keyboard.state(run_id, data, tail)
+                        elif action == 'keyboardSend':
+                            result = keyboard.send(run_id, data, tail)
+                            if result:
+                                usable = False
+                                tail = b''
                         else:
                             result = False
                         emit('runInput', [serial, result])
@@ -425,6 +829,8 @@ def main(command, cols, rows, launcher='', interactive=False, hello=None):
                         sudo_login = login_user if re.match(rb'^\s*(?:/[^ ]*/)?sudo(?:\s|$)', raw) else None
                         write_all(terminal, raw)
                     elif op == 'end' and interactive:
+                        if switched.directory is not None:
+                            switched.close()
                         ticket.close()
                         usable = False
                     elif op == 'input':
@@ -466,6 +872,7 @@ def main(command, cols, rows, launcher='', interactive=False, hello=None):
                 emit('canSend', now)
                 last = now
     finally:
+        switched.close()
         run_input.close()
         if ticket is not None:
             ticket.close()

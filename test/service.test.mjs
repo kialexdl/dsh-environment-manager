@@ -994,11 +994,11 @@ test('ALL blacklist exclusions support Option A per-session command approval reu
   decision=()=>true;
   await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/b'});
   assert.equal(prompts.length,5);
-  s.transport.rows[0].effectiveUser='root';
+  Object.assign(s.transport.rows[0],{effectiveUser:'root',effectiveUid:0,identityEpoch:2});
   await s.ai(ctx,'connect',target);
   await s.ai(ctx,'run',{...target,command:'rm -rf /tmp/a'});
   assert.equal(prompts.length,6);
-  s.transport.rows[0].effectiveUser='operator';
+  Object.assign(s.transport.rows[0],{effectiveUser:'operator',effectiveUid:1000,identityEpoch:3});
   await s.ai(ctx,'connect',target);
 
   // 撤销本会话已记命令后，之前记住的命令重新要求人工确认。

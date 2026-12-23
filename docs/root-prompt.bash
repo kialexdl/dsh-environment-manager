@@ -71,7 +71,10 @@ __dsh_root_init() {
     [[ ${attr%% *} != *r* ]] && builtin shopt -q promptvars || return 1
     [[ -o emacs || -o vi ]] || return 1
     command -p -v base64 >/dev/null && command -p -v tr >/dev/null || return 1
-    builtin bind -x '"\e[137;9~":__dsh_root_check' || return 1
+    # Bind a two-byte command on insertion maps only. A login hook can
+    # change the active map between startup and the first prompt.
+    builtin bind -m emacs-standard -x '"\C-x\C-]":__dsh_root_check' || return 1
+    builtin bind -m vi-insert -x '"\C-x\C-]":__dsh_root_check' || return 1
     local prefix='\[$(__dsh_root_frame "$?" >&2)\]'
     local suffix='\[$(__dsh_root_mark >&2)\]'
     [[ $PS1 == *"$suffix"* ]] || PS1="$prefix$PS1$suffix"
@@ -89,11 +92,15 @@ __dsh_root_frame() {
     # the client collects the authorized command's independent exit receipt.
     builtin printf '\033]633;DSH;%s;site;%d;%d;cm9vdA==;%s;%s\007' "$__dsh_root_session" "$status" "$EUID" "$dir" "$$"
 }
-__dsh_root_mark() { builtin printf '\033]633;DSH;%s;readline\007' "$__dsh_root_session"; }
+__dsh_root_mark() {
+    local mode=short
+    [[ -o emacs || -o vi ]] || mode=disabled
+    builtin printf '\033]633;DSH;%s;readline;%s\007' "$__dsh_root_session" "$mode"
+}
 __dsh_root_check() {
     local empty=0
     [[ ${READLINE_LINE+x} && -z ${READLINE_LINE-} ]] && empty=1
-    builtin printf '\033]633;DSH;%s;check;%d\007' "$__dsh_root_session" "$empty"
+    builtin printf '\033]633;DSH;%s;check;%d\007' "$__dsh_root_session" "$empty" >&2
 }
 __dsh_shared_receipt() {
     builtin printf '\033]633;DSH;%s;result;%s;%d\007' "$__dsh_root_session" "$1" "$2" >&2
