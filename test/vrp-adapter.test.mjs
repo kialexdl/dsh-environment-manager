@@ -50,7 +50,9 @@ test('device guidance stays visible in a partial tool set without advertising mi
     assert.match(text,/多段.*include UP \| count.*no-more/);
     assert.match(text,/display current-configuration interface/);
     assert.match(text,/\| in .*include/);
-    assert.match(text,/当前配置.*逐次人工审批.*原文.*未脱敏/);
+    assert.match(text,/当前配置[^。]*默认免逐条审批/);
+    assert.match(text,/未脱敏.*原文.*模型.*共享终端/);
+    assert.doesNotMatch(text,/当前配置需逐次人工审批/);
     assert.match(text,/配置.*历史.*凭据.*诊断采集.*文件.*逐次人工审批.*脱敏/);
     assert.doesNotMatch(text,/仅支持 display|不要使用[^。]*敏感配置查询|不支持管道|一层过滤|未收录/);
   }
@@ -67,7 +69,8 @@ test('device guidance stays visible in a partial tool set without advertising mi
     assert.match(text,/approval\.autoApproveDisplay/);
     assert.match(text,/approval\.autoApproveDiagnostic/);
     assert.match(text,/approval\.aiReviewEnabled/);
-    assert.match(text,/rawConfiguration=true.*原文/);
+    assert.match(text,/rawConfiguration=true.*未脱敏.*原文/);
+    assert.doesNotMatch(text,/rawConfiguration=true.*获批后/);
     assert.doesNotMatch(text,/category=configuration.*会脱敏/);
     assert.match(text,/reason/);
     assert.doesNotMatch(text,/env_run/);

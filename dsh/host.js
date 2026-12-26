@@ -13,6 +13,7 @@ import {bindWorkspaceAdmin} from './workspace-admin.js';
 import {HumanAnswers,ROUTE} from './browser-route.js';
 import {registerDownstream} from './downstream.js';
 import {registerEnvironmentTools, resolveEnvironmentTool} from './tool-access.js';
+import {modelParameters,argumentError} from './tool-parameters.js';
 
 export const name='dsh-environment-manager';
 export const inject=['tools','agents','workspaceRegistry'];
@@ -23,8 +24,8 @@ const target={
   identityId:{...string,description:'建连时的登录身份标识。切到 root 再切到其他用户仍传原值，不要改成当前用户名或另一账号的标识。'}
 };
 const waitFields={
-  timeout:{type:'number',minimum:0,maximum:120,description:'本次最多等待几秒，可为小数。0 表示发出后立即返回。'},
-  expect_end_str:{...string,maxLength:512,description:'可选。等待新增正文中的字面提示，可跨数据包，不要求换行。'}
+  timeout:{type:'number',minimum:0,maximum:120,description:'本次最多等待 0 至 120 秒，可为小数。0 表示发出后立即返回。'},
+  expect_end_str:{...string,maxLength:512,description:'可选。等待新增正文中的字面提示，限 1 至 512 个可见字符，可跨数据包，不要求换行。'}
 };
 const runId={...string,description:'原命令返回的 result.runId，不是连接编号。'};
 // Keep these flat argument examples available even when the host only shows
@@ -39,9 +40,9 @@ const terminalTypes='terminalType 为 vrp 表示华为 VRP 设备，bash 或旧�
 const vrpRun='terminalType=vrp 时仅在用户视图提交单行查询或限定诊断，省略 mode 或用 native。支持所有 display 子命令及参数。普通 display 查询和常规单目标诊断（ping、tracert）在连接授权后默认免逐条审批，黑白名单和强制审批优先。启用独立风险评估时仅低风险免审。'+
   '支持多段过滤，如 display interface brief | include UP | count，也可用 exclude、begin、no-more。| in 会规范为 | include。优先限定范围，如 display current-configuration interface <端口>。'+
   '诊断会主动发包。连通性测试如 ping -a 192.0.2.1 -c 3 192.0.2.2，可组合 -vpn-instance、-i、-s、-t 等参数，-c 限 1 至 5，IPv6 用 ping ipv6。路由跟踪如 tracert -a 192.0.2.1 -m 12 192.0.2.2，可组合 -f、-q、-w、-vpn-instance 等参数。tracert 的 -m 最大跳数超过 64 时需逐次人工审批。'+
-  '当前配置需逐次人工审批，获批后返回设备原文，未脱敏。已保存的配置、历史、凭据、诊断采集和文件等敏感查询需逐次人工审批，结果仍脱敏，地址和拓扑仍可见。'+
+  '查看当前配置（含指定接口和过滤条件）默认免逐条审批，未脱敏的配置原文会发送给助手使用的模型并显示在共享终端。已保存的配置、历史、凭据、诊断采集和文件等敏感查询需逐次人工审批，结果仍脱敏，地址和拓扑仍可见。'+
   '写全 display，勿输入密码、问号、输出重定向或组合命令。插件自动翻页，确认或密码提示需人工接管。';
-const policyHelp='预检本地命令策略，不发送命令。VRP 通过时按 command 核对拟发送命令。approval.required 为真需逐次人工审批。approval.autoApproveDisplay（普通 display 查询）或 approval.autoApproveDiagnostic（普通 ping、tracert 诊断）为真时，连接授权后默认免逐条审批。若 approval.aiReviewEnabled 为真则仅低风险免审。rawConfiguration=true 表示获批后返回当前配置原文，redacted=true 表示返回脱敏内容。预检通过不代表已获授权或设备支持。被拒时查看 reason。';
+const policyHelp='预检本地命令策略，不发送命令。VRP 通过时按 command 核对拟发送命令。approval.required 为真需逐次人工审批。approval.autoApproveDisplay（普通 display 查询，含当前配置）或 approval.autoApproveDiagnostic（普通 ping、tracert 诊断）为真时，连接授权后默认免逐条审批。若 approval.aiReviewEnabled 为真则仅低风险免审。rawConfiguration=true 表示将未脱敏的当前配置原文返回给模型和共享终端，redacted=true 表示返回脱敏内容。预检通过不代表已获授权或设备支持。被拒时查看 reason。';
 const vrpRedaction='result.rawConfiguration=true 表示当前配置未脱敏，请勿在答复中复制凭据、密文等敏感值。result.redacted=true 表示已脱敏，redactedLines 为脱敏行数，不推断隐藏内容。';
 const vrpResult='VRP 返回提示符只表示本轮交互结束，exitCode 和 commandExited 为空，须核对设备输出。'+vrpRedaction+'超时沿用原 runId 续查，断线结果未知勿重发。';
 const interactionHelp={
@@ -61,16 +62,16 @@ const shapes=[
   ['env_connect','connect','接入或找回原终端。看 result.message、session.terminalType 和 session.effectiveUser。已连接无需重连。VRP 还要核对设备视图，遇到确认或密码提示请操作者接管。Linux 切换账号后仍传原 identityId。',target],
   ['env_switch_root','switch_root','仅 Linux。按主机配置在当前终端持续切到 root（系统管理员）。后端处理认证并尝试设置 TMOUT=0。session.effectiveUser 为 root 且终端就绪后，用原 identityId 直接调用 env_run，无需重新连接或切换。',target],
   ['env_approve_plan','approve_plan','仅 Linux。将已确定的 2 至 12 条命令按执行顺序交给操作者一次审批。在已连接的终端以当前账号申请。批准后取得计划编号，后续逐条调用 env_run 时带上该编号。',{
-    ...target,commands:{type:'array',minItems:2,maxItems:12,items:{...string,maxLength:2048},description:'逐条列出单行命令原文，顺序与后续执行一致，合计最多 4096 字节。'}
+    ...target,commands:{type:'array',minItems:2,maxItems:12,items:{...string,maxLength:2048},description:'逐条列出 2 至 12 条单行命令原文，顺序与后续执行一致，每条最多 2048 个字符，合计最多 4096 字节。'}
   }],
   ['env_run','run',interactionHelp.run+'Linux 与人工终端共享账号、目录及环境变量。按配置免审时须逐项匹配，ALL 条目按原文执行整行，其他免审条目启动的外部程序使用空环境。强制人工审批优先。',{
-    ...target,command:{type:'string',description:'在当前终端执行的完整命令。Linux 按原文传递。VRP 查询请写全 display，诊断用 ping 或 tracert 加单个目标地址。保留参数和过滤内容的大小写。'},
+    ...target,command:{...string,maxLength:2048,description:'在当前终端执行的完整命令，最多 2048 个字符。Linux 按原文传递。VRP 查询请写全 display，诊断用 ping 或 tracert 加单个目标地址。保留参数和过滤内容的大小写。'},
     mode:{type:'string',enum:['native','isolated'],description:'默认 native，使用原终端。仅 Linux 支持 isolated 隔离输入和按权限发送按键。运行中不可切换。'},
-    purpose:{type:'string',maxLength:1000,description:'可选。本次操作目的，用于独立风险评估；不要包含凭据或会话历史。'},
+    purpose:{type:'string',maxLength:1000,description:'可选。本次操作目的，最多 1000 个字符，用于独立风险评估。不要包含凭据或会话历史。'},
     planId:{...string,description:'仅 Linux 可选。当前终端已批准命令组的编号，使用批准结果中的 planId。'},...waitFields
   }],
   ['env_terminal_state','terminal_state',interactionHelp.terminal_state,{
-    ...target,runId,cursor:{type:'integer',minimum:0,description:'传上次 result.cursor 读取增量。省略时读取最近一页。'},...waitFields
+    ...target,runId,cursor:{type:'integer',minimum:0,description:'传上次 result.cursor 的非负整数读取增量。省略时读取最近一页。'},...waitFields
   }],
   ['env_interact','interact',interactionHelp.interact,{
     ...target,runId,inputToken:{...string,description:'最新 result.inputToken，发送后失效。没有时用 env_terminal_state 查询原任务，勿猜测或重用旧值。'},
@@ -82,14 +83,6 @@ const shapes=[
   ['env_files_read','files.read','仅 Linux。读取操作者向本会话发布的交换区内文本文件。',{...target,path:string}],
   ['env_files_write','files.write','仅 Linux。写入本会话诊断交换区的文本文件，data 为文件的 Base64 内容。',{...target,path:string,data:{type:'string'}}],
 ];
-
-function validParameter(schema,value){
-  if(schema.type==='integer')return Number.isSafeInteger(value);
-  if(schema.type!=='array')return typeof value===schema.type;
-  if(!Array.isArray(value) || value.length<schema.minItems || value.length>schema.maxItems)return false;
-  // Keyboard items use the same strict validator as direct service calls.
-  return schema===inputsSchema || value.every(item=>typeof item==='string' && item.length>0);
-}
 
 function bindProviders(ctx, service, bindings) {
   if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw new Error('providerServices must map source ids to Cordis service names');
@@ -179,9 +172,18 @@ export async function apply(ctx, config={}) {
         scope.effect(()=>scope.webServer.register({kind:'exact',path:ROUTE,auth:'required',
           handler:answers.handle(scope.connection,gate,intents,authentication)}),'environment owner browser');
       };
-      if(web.get('connection.authentication')){
-        web.inject(['connection.authentication'],scope=>mount(scope,scope['connection.authentication']));
-      }else mount(web);
+      // DSH 0.4 hosts also resolve the dotted alias. Inject exactly one
+      // service so its disposal always removes both sets of owner routes.
+      const key=web.get('connection:authentication',false) ? 'connection:authentication' : 'connection.authentication';
+      if(!web.get(key,false) && web.connection.browserPeer && typeof web.connection.admit==='function'){
+        mount(web); // DSH 0.2.2 has a dedicated owner browser peer.
+      }else{
+        web.inject([key],scope=>{
+          const authentication=scope[key];
+          if(typeof authentication?.authenticate!=='function')throw new Error('DSH 所有者认证服务不可用');
+          mount(scope,authentication);
+        });
+      }
     });
     bindProviders(ctx,service,config.providerServices??{});
     // This registry exposes committed archive facts; ordinary UI detachment,
@@ -206,7 +208,7 @@ export async function apply(ctx, config={}) {
         Object.keys(properties).filter(key=>key!=='planId' && key!=='mode' && key!=='purpose' && !Object.hasOwn(waitFields,key));
       const definition={
         name:toolName,description,
-        parameters:{type:'object',properties,required,additionalProperties:false},
+        parameters:modelParameters(properties,required),
         // DSH validates canonical output before rendering. A string is accepted
         // by native tools and by the nested programmatic tool transport alike.
         output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},
@@ -221,9 +223,8 @@ export async function apply(ctx, config={}) {
           if (stopped) throw new Error('插件已关闭');
           if(op==='run' && args && Object.hasOwn(args,'runAs'))
             throw new Error('单次执行账号参数 runAs 已移除，命令未发送。需要管理员时先用 env_switch_root 切换，再用 env_run 执行。');
-          if (!args || Array.isArray(args) || typeof args!=='object' ||
-              Object.keys(args).some(k=>!Object.hasOwn(properties,k) || !validParameter(properties[k],args[k])) ||
-              required.some(k=>!Object.hasOwn(args,k))) throw new Error('工具参数无效'+(interactionHelp[op]?'。'+interactionHelp[op]:''));
+          const problem=argumentError(properties,required,args);
+          if(problem)throw new Error(problem+(interactionHelp[op]?'\n'+interactionHelp[op]:''));
           if(op==='interact'){
             try{
               if(Object.hasOwn(args,'inputs'))keyboardAnswer(args);

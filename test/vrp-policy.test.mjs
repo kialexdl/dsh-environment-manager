@@ -25,7 +25,7 @@ test('VRP parses the entire line, limits diagnostics and never interprets read p
     assert.equal(classifyVrp(command).allowed,false,JSON.stringify(command));
 });
 
-test('only current configuration requests unredacted output and always requires approval',()=>{
+test('only current configuration requests unredacted output with display approval by default',()=>{
   const full='display current-configuration';
   for(const [source,expected] of [[' DISPLAY  CURRENT-CONFIGURATION ',full],
       [full+' INTERFACE  25GE 1/0/1',full+' interface 25GE 1/0/1'],
@@ -36,7 +36,7 @@ test('only current configuration requests unredacted output and always requires 
     assert.equal(policy.rawConfiguration,true);
     assert.equal(policy.redacted,false);
     assert.match(policy.reason,/原文/);
-    assert.match(policy.reason,/逐次|每次/);
+    assert.match(policy.reason,/默认免逐条审批/);
   }
   for(const command of [full+' | include vlan',full+'|count',full+' | exclude aaa',full+' interface all',
       full+' configuration bgp',full+' interface 25GE1/0/1 | begin test',
@@ -238,11 +238,33 @@ test('a display family allowance does not override a scoped deny, a narrower all
   await set('host:'+key.hostId,{allow:['display *'],deny:['display users']});
   assert.equal((await check(cmd)).approval.required,false);
   assert.equal((await check('display users | count')).allowed,false);
-  assert.equal((await check('display current-configuration | include vlan')).approval.required,true);
+  assert.equal((await check('display current-configuration | include vlan')).approval.autoApproveDisplay,true);
   assert.equal((await check('dir')).allowed,false);
   await set('env:default',{allow:[cmd],requireApproval:['DISPLAY *']});
   assert.equal((await check(cmd)).approval.required,true);
   assert.equal((await check(cmd.replace('Prod','prod'))).allowed,false);
+  assert.equal(stats.session,0);
+});
+
+test('current configuration restrictions accept a trailing wildcard without relaxing an exact allow list',async t=>{
+  const {service,key,call,stats}=await fixture(t);
+  const family='display current-configuration';
+  const scoped=family+' interface 100GE1/1/21';
+  const set=rule=>service.human('policy.set',{scope:'host:'+key.hostId,rule:{allowEnabled:false,...rule}});
+  const check=command=>call('policy',{command});
+  await set({requireApproval:[family+' *']});
+  for(const command of [family,scoped,'display cur | in vlan']){
+    const {approval}=await check(command);
+    assert.equal(approval.required,true,command);
+    assert.ok(!approval.autoApproveDisplay,command);
+  }
+  assert.equal((await check('display version')).approval.autoApproveDisplay,true);
+  await set({requireApproval:[],deny:[family+' *']});
+  assert.equal((await check(scoped)).allowed,false);
+  await set({allowEnabled:true,allow:[scoped]});
+  assert.equal((await check(scoped)).approval.autoApproveDisplay,true);
+  assert.equal((await check(family)).allowed,false);
+  assert.equal((await check(scoped+' | count')).allowed,false);
   assert.equal(stats.session,0);
 });
 
@@ -354,7 +376,13 @@ test('ordinary display and diagnostics have distinct automatic approvals, never 
     assert.equal(result.approval.required,false);
     assert.equal(result.exemption.canRemember,false);
   }
-  for(const command of ['display current-configuration | count','display hist','display aaa',
+  for(const command of ['display current-configuration | count','display current-configuration interface 100GE1/1/21']){
+    const result=await preview(command);
+    assert.equal(result.approval.autoApproveDisplay,true,command);
+    assert.equal(result.approval.required,false,command);
+    assert.equal(result.rawConfiguration,true,command);
+  }
+  for(const command of ['display hist','display aaa',
       'display diagnostic-information','display file flash:/data','display saved-configuration','tracert -m 65 192.0.2.1','dir']){
     const result=await preview(command);
     assert.equal(result.allowed,true,command);

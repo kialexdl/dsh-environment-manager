@@ -1,40 +1,53 @@
 # DeepSeek Harness 插件安装与接入
 
-本插件包含 Cordis 宿主模块及浏览器客户端模块。宿主注册工具、管理工作区绑定和本机控制台，浏览器模块在 DSH（DeepSeek Harness）网页侧栏的「工作区」列表上方提供「环境管理」，并在中央主区域内展示控制台。安装包支持 DSH 0.3.0-rc.1，并保留 0.2.2 和 0.2.3 系列的兼容入口。
+DSH（DeepSeek Harness）环境管理插件 0.1.12-rc.16 使用同一个安装包支持宿主 0.3.0-rc.5 和 0.4.0-alpha.1。Cordis 宿主模块注册工具、管理工作区绑定和本机控制台。浏览器模块在网页侧栏的「工作区」列表上方提供「环境管理」，并在中央主区域内展示控制台。参见[双版本兼容说明](compatibility.md)。
 
 ## 华为 VRP 交换机
 
-VRP（Versatile Routing Platform，通用路由平台）设备沿用现有环境工具。主机台账决定终端类型，以下关于 Linux 脚本、账号切换、键盘和文件的说明仅适用于 Linux 主机。用户视图可申请整类 `display`（查看信息）查询，支持多段过滤。接入授权后，普通查询及常规单目标 `ping`（连通性测试）、`tracert`（路由跟踪）默认免逐条审批。后两者会主动发包。`tracert` 显式指定最大跳数超过 64 时需逐次审批。黑白名单和强制审批规则优先。若开启独立风险评估，仅低风险普通查询和常规诊断免审。已启用的白名单可用 `display *` 覆盖信息查询，诊断命令需单独列出。当前配置查询支持 `| in`（筛选匹配行）。每次人工批准后，助手使用的模型和共享终端会收到配置原文，内容可能进入对话历史。已保存配置、历史命令、凭据、诊断采集和文件等其他敏感查询仍需逐次人工审批，终端返回内容经脱敏处理。设备命令和验收流程请参阅[交换机指南](vrp.md)。
+VRP（Versatile Routing Platform，通用路由平台）设备沿用现有环境工具。主机台账决定终端类型，以下关于 Linux 脚本、账号切换、键盘和文件的说明仅适用于 Linux 主机。用户视图可申请整类 `display`（查看信息）查询，支持多段过滤。接入授权后，普通查询及常规单目标 `ping`（连通性测试）、`tracert`（路由跟踪）默认免逐条审批。后两者会主动发包。`tracert` 显式指定最大跳数超过 64 时需逐次审批。黑白名单和强制审批规则优先。若开启独立风险评估，仅低风险普通查询和常规诊断免审。已启用的白名单可用 `display *` 覆盖信息查询，诊断命令需单独列出。
 
-## DSH 0.3.0-rc.1 接入
+`display current-configuration`（查看当前配置）按普通查询处理。整机查询、指定接口和 `| in`（筛选匹配行）等形式默认免逐条审批。助手使用的模型和共享终端会收到未脱敏的配置原文，内容可能进入对话历史。如需逐次核对，请在「强制人工审批规则」中单独填写 `display current-configuration`。已保存配置、历史命令、凭据、诊断采集和文件等其他敏感查询仍需逐次人工审批，终端返回内容经脱敏处理。设备命令和验收流程请参阅[交换机指南](vrp.md)。
 
-通过命令行启动 DSH 0.3.0-rc.1 时，请使用 Node.js 24.22.3 及以上的 24.x，或 26.13.1 及以上版本。桌面版使用它自带的运行时。
+## 双版本接入
 
-从 0.2.3 起，网页服务会将宿主已经认证的访问方交给路由处理函数。插件向宿主认证服务复核属于该访问方的浏览器登录凭据，再提供资产管理和对话审批。本地登录、远程登录链接及设备配对使用 DSH 原有的登录流程。外部插件调用环境管理工具仍须提供真实且有效的会话执行上下文。
+通过命令行启动任一版本的 DSH 时，请使用 Node.js 24.22.3 及以上的 24.x，或 26.13.1 及以上版本。桌面版使用它自带的运行时。
 
-当宿主启用 PTC（Programmatic Tool Calling，程序化工具调用）时，模型从本轮工具声明中读取绑定，使用 `run_code`（运行程序）的 Node 模式执行。例如 `inspect(JSON.parse(await tools.env_inventory({})).hosts)` 会显示本工作区节点。在不同轮次查看同一 SSH（Secure Shell，安全外壳协议）任务时，继续使用工具返回的任务编号和游标。宿主保留的程序变量与远端终端的目录、身份、变量各自由对应的运行时管理。
+插件优先使用 `connection:authentication`（冒号形式的宿主认证服务名），缺失时回退到 `connection.authentication`（点号形式的旧名称）。同源控制台和对话审批共用选中的一项服务。两版都要复核浏览器的所有者登录凭据。桌面版转发请求同样需要认证。本地登录、远程登录链接及设备配对沿用 DSH 原有的登录流程。外部插件调用环境管理工具仍须提供真实且有效的会话执行上下文。
+
+插件为 13 个工具提供 PTC（Programmatic Tool Calling，程序化工具调用）参数类型。两版宿主均可从工具声明中读取字段类型和必填项。插件在实际调用时校验长度、取值范围、数组和按键等限制。可用工具取决于本轮预设与角色权限。独立风险评估仍通过 `agent.model.current()`（获取当前会话模型）选择模型。
+
+启用 PTC 后，模型使用 `run_code`（运行程序）的 Node.js 模式执行。例如 `inspect(JSON.parse(await tools.env_inventory({})).hosts)` 会显示本工作区节点。在不同轮次查看同一 SSH（Secure Shell，安全外壳协议）任务时，继续使用工具返回的任务编号和游标。宿主保留的程序变量与远端终端的目录、身份、变量各自由对应的运行时管理。
 
 ## 安装
+
+**升级前先关闭宿主，完整备份 `DSH_HOME`（宿主数据目录，含会话和存储）和 `dataDir`（插件数据目录，含数据库和密钥）。** 经 0.4.0-alpha.1 升级的数据不支持直接降级。需要回退时，停机后将两份数据一起恢复到升级前的状态。
 
 Windows 在下载目录打开 PowerShell，安装包中已包含 SSH 客户端。下例使用 `web`（网页配置）。使用 DSH 桌面版时，先启动一次桌面应用，启用其自带的 `dsh` 命令并完全退出桌面应用。打开新的 PowerShell，使用该命令将下例的配置改为 `desktop`（桌面配置）。具体步骤见[桌面版安装说明](guide.zh-CN.md#dsh-桌面版安装与升级)。
 
 ```powershell
-dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.14.tgz').Path
+dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.16.tgz').Path
 ```
 
-Linux 安装运行依赖（见主说明），然后执行：
+Linux 请先安装[运行依赖](guide.zh-CN.md#安装与首次登录)，再用安装包的绝对路径安装或更新。
 
 ```sh
-dsh plugin --profile web add /absolute/path/dsh-environment-manager-0.1.12-rc.14.tgz
+dsh plugin --profile web add /absolute/path/dsh-environment-manager-0.1.12-rc.16.tgz
 ```
 
-在相同配置和宿主账号下重启原实例，再刷新浏览器；前台运行网页配置时使用 `dsh --profile web`。
+在相同配置和宿主账号下重启原实例，再刷新浏览器。前台运行网页配置时使用 `dsh --profile web`。
 
 点击左侧工作区列表上方的「环境管理」即可在主页面进入 DSH 同源控制台，已登录的宿主所有者可从本地或远程浏览器进入。仅在需要备用入口时，使用独立环回控制台 127.0.0.1:18623，并从宿主账号的 ~/.dsh-environment-manager/dsh/console-access-18623.txt 读取本次启动的口令。如果默认端口已被占用，插件将选择一个可用端口，数据目录内的 console-access-端口.txt 文件同时记录实际地址及口令。显式配置的端口被占用时会报错。异地使用此备用入口可建立 SSH 本地转发。纯命令行或无可用网页面板时，备用控制台同样可以处理有效的申请。
 
 ## 工作区和安装配置
 
-工作区由 DSH（DeepSeek Harness）提供。使用者在「环境管理 → 环境资产」选定环境后，可以添加多个工作区，也可以逐项解绑。对话能查询的资产是其工作区所绑定环境的并集。新环境在绑定前仅供所有者管理。节点授权、命令策略在绑定范围内继续生效。
+工作区由 DSH 提供。在「环境管理 → 环境资产 → 环境与工作区」选择插件中的资产环境后，可以添加多个工作区，也可以逐项解绑。DSH 的默认环境用于组织工作目录，与插件里存放主机的资产环境分别管理。
+
+| 宿主版本 | 目录来源 | 选择工作区 |
+| --- | --- | --- |
+| 0.3.0-rc.5 | `workspace.path`（工作区路径） | 按名称、编号或单个目录查找 |
+| 0.4.0-alpha.1 | 按 `defaultEnvironmentId`（默认环境编号）调用 `workspaceRegistry.environments.mainDirectory` 获取主目录，再从该环境的 `resources`（资源列表）读取附加目录 | 名称、编号、主目录和附加目录均可搜索 |
+
+工作区同名或共用目录时，请在「检查并保存」中核对完整编号。授权按工作区编号生效，限唯一归属该工作区且未归档的会话。对话能查询的资产是其工作区所绑定环境的并集。新环境在绑定前仅供所有者管理。节点授权和命令策略在绑定范围内继续生效。
 
 以下为包内插件条目的配置形态。在已有安装的配置层修改同一条目，或在本地插件包的 cordis.patch.yml 中给条目增加 config，再打包安装。在同一个配置中保留一个 environment-manager 条目。
 
@@ -48,9 +61,11 @@ dsh plugin --profile web add /absolute/path/dsh-environment-manager-0.1.12-rc.14
         approvalMode: browser
 ```
 
-Windows 上的数据目录可使用 `C:/DSH/environment-manager` 这样的绝对路径。旧配置中的 `workspaceId`（工作区编号）或 `workspaceDirectory`（工作区目录）仅用来识别升级前的归属。新环境从资产页面绑定。浏览器管理口令及资产凭据由宿主账号读取，使用者与来访插件共享该操作系统的信任边界。多个不互信的操作者应各自使用独立的宿主账号和 DSH 实例。
+Windows 上的数据目录可使用 `C:/DSH/environment-manager` 这样的绝对路径。浏览器管理口令及资产凭据由宿主账号读取，使用者与来访插件共享该操作系统的信任边界。多个不互信的操作者应各自使用独立的宿主账号和 DSH 实例。
 
-桌面版和源码版同时运行时，每个实例需要独占各自的插件数据目录。若源码版以 `web`（网页配置）启动，可在其 `profiles/web/cordis.patch.yml` 中覆盖已安装的条目。合并时保留已有的其他配置键，端口设为 0 可自动分配空闲端口。首次使用空目录时，请在源码版单独导入资产、绑定工作区。
+升级保留已有的按编号绑定。旧配置中的 `workspaceId`（工作区编号）或 `workspaceDirectory`（工作区目录）仅用来识别升级前的归属。旧目录只匹配主目录，须唯一匹配且与已有编号一致。主目录重复、编号冲突或查询失败时暂不授权。所有者可在[环境与工作区](guide.zh-CN.md#按环境绑定工作区)手动确认。
+
+同机并行使用两个版本或同时运行桌面版和源码版时，请为每个实例使用独立的 `DSH_HOME` 和 `dataDir`。仅切换宿主配置可能仍指向同一插件数据目录。两个实例都可将 `consolePort`（备用控制台端口）设为 `0` 自动分配空闲端口。若源码版以 `web` 启动，可在其 `profiles/web/cordis.patch.yml` 中按下例覆盖已安装的条目，合并时保留其他配置键。首次使用空目录时，请单独导入资产并绑定工作区。
 
 ```yaml
 - id: environment-manager
@@ -127,7 +142,7 @@ notepad "$env:USERPROFILE\.dsh-environment-manager\dsh\approval-exemptions.sudoe
 
 ## 受信插件如何复用已有 SSH 能力
 
-在 DSH 0.3.0-rc.1 中，协作插件通过宿主的原生工具注册表调用本轮可见的环境工具。仅提供 `run_code` 的预设通过该程序入口使用宿主声明的环境工具绑定。
+在 DSH 0.3.0-rc.5 和 0.4.0-alpha.1 中，协作插件通过宿主的原生工具注册表调用本轮可见的环境工具。仅提供 `run_code` 的预设通过该程序入口使用宿主声明的环境工具绑定。
 
 协作插件声明对 environmentManager 服务的依赖，在自己的工具执行函数中传入 DSH 提供的原始执行上下文。调用返回结构化数据，目标和身份编号取自平台资产目录。原调用返回后，其执行上下文立即失效。
 
@@ -306,6 +321,14 @@ async function uptimeFor(ctx, execution, hostId, identityId) {
 新来源通过包的 `./provider`（来源接入）入口注册，一个实例可分别向多个环境导入。仅主动推送的来源也可以接入。详见[资产来源插件接入指南](provider.md)。旧来源可沿用 `providerServices`（服务映射）。
 
 ## 官方契约参考
+
+- [DSH 0.4.0-alpha.1 工作区环境与目录](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-alpha.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.zh.md)
+- [DSH 0.4.0-alpha.1 工作区编号与归属](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-alpha.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-identity-by-id/guide.zh.md)
+- [DSH 0.4.0-alpha.1 Cordis 关联服务名称变更](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-alpha.1/docs/upgrade-guide/v0.4.0-alpha.1/cordis-associate-colon/guide.zh.md)
+- [DSH 0.3.0-rc.5 工具调用流程](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/tools/src/pipeline.ts)
+- [DSH 0.4.0-alpha.1 工具调用流程](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-alpha.1/packages/core/tools/src/pipeline.ts)
+
+### 旧版参考
 
 - [DSH 0.3.0-rc.1 工具注册与执行](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/core/tools/README.zh.md)
 - [DSH 0.2.3-alpha.1 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.1)

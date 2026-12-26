@@ -841,6 +841,9 @@ html, body {
 /* ---------- Workspace Bindings & Asset Tools ---------- */
 .de-ws-name { display: block; min-width: 0; overflow-wrap: anywhere; }
 .de-ws-name small { display: block; color: var(--de-tertiary); font-size: 12px; }
+.de-ws-id { margin-inline-start: 8px; font-size: 12px; color: var(--de-tertiary); }
+.de-ws-id bdi { font-family: Consolas, monospace; }
+.de-ws-pending { padding: 8px 12px; border-radius: 8px; background: var(--de-warning-bg); color: var(--de-warning); font-size: 13px; }
 .de-bind {
   display:grid;
   grid-template-columns:clamp(240px,27%,320px) minmax(0,1fr);
@@ -862,6 +865,7 @@ html, body {
 .de-bind input[type=search] { min-width:0; max-width:100%; padding:8px 10px; border:1px solid var(--de-field-line); border-radius:8px; background:var(--de-page); color:var(--de-ink); }
 .de-bind [data-env-list],.de-bind-rows { overflow:auto; flex:1; scrollbar-width:thin; }
 .de-bind [data-bind-content] { flex:1; min-height:210px; }
+.de-bind [data-bind-content]:has(.de-ws-pending) { min-height:300px; }
 .de-ws-env,.de-bind-rows label,.de-bind footer { display:flex; align-items:center; gap:12px; }
 .de-ws-env { width:100%; text-align:left; border:0; border-radius:8px; background:transparent; color:var(--de-ink); padding:12px 10px; cursor:pointer; font:inherit; margin:2px 0; }
 .de-ws-env span,.de-ws-name,.de-bind [data-summary] { flex:1; min-width:0; overflow-wrap:anywhere; }

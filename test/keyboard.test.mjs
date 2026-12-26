@@ -95,7 +95,16 @@ test('the host registers keyboard input without applying command-plan limits or 
   await apply(ctx,{dataDir:dir,consolePort:0});
   const tool=definitions.get('env_interact');
   assert.deepEqual(tool.parameters.required,['hostId','identityId','runId','inputToken']);
-  assert.deepEqual(tool.parameters.properties.inputs,inputsSchema);
+  const keyboard=tool.parameters.properties.inputs;
+  assert.deepEqual(keyboard,{
+    type:'array',description:inputsSchema.description,
+    items:{type:'object',additionalProperties:false,properties:{
+      key:{type:'string',enum:inputsSchema.items.properties.key.enum},
+      text:{type:'string',description:inputsSchema.items.properties.text.description}
+    }}
+  });
+  assert.deepEqual([inputsSchema.minItems,inputsSchema.maxItems],[1,32]);
+  assert.deepEqual([inputsSchema.items.minProperties,inputsSchema.items.maxProperties],[1,1]);
   const prompt=hint({scope:agent,agent,toolSet:{}});
   for(const field of ['canKeyboard','keyboardAccess','interruptOnly','inputs','canInput'])assert.ok(prompt.includes(field),field);
   // Check the actual examples supplied to the model, including nested items.

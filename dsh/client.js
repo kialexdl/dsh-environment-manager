@@ -140,7 +140,7 @@ window.__ModuleLoader__.load({
       if(offer)facts.push(['免审规则文件',offer.configFile]);
       if(offer?.allCommands)facts.push(['免审范围',offer.openAll?'含 ALL：全部命令与应答（未排除项）':'含 ALL：仅可静态核对的命令']);
       const scopeHint=offer?.openAll?'当前文件包含不限参数的 ALL，覆盖全部未排除命令与应答。':offer?.allCommands?'当前文件包含 ALL，仅覆盖可静态核对的命令。':'';
-      const vrpHint=connection?'授权后，本对话在用户视图下执行普通 display 查询和常规单目标诊断（ping 连通性测试、tracert 路由跟踪）默认免逐条审批。诊断会主动发包。tracert 最大跳数超过 64 时需逐次人工审批。黑白名单和强制审批优先。启用独立风险评估时仅低风险免审。敏感查询需逐次人工审批。当前配置获批后返回原文，其他敏感查询仍脱敏。确认和密码提示需人工接管。'
+      const vrpHint=connection?'授权后，本对话在用户视图下执行普通 display 查询和常规单目标诊断（ping 连通性测试、tracert 路由跟踪）默认免逐条审批。诊断会主动发包。tracert 最大跳数超过 64 时需逐次人工审批。黑白名单和强制审批优先。启用独立风险评估时仅低风险免审。查看当前配置（display current-configuration）默认免逐条审批。未脱敏的配置原文会发送给助手使用的模型并显示在共享终端，凭据和密文可能进入对话历史。其他敏感查询仍需逐次人工审批，结果脱敏。确认和密码提示需人工接管。'
         :raw?'批准后，未脱敏的当前配置原文会发送给助手使用的模型并显示在共享终端。内容可能包含凭据、密文、描述和地址，并可能保存在对话历史中。本次批准不可复用。'
         :sensitive?'脱敏后，对话仍能看到设备地址和网络拓扑。请核对命令范围和影响，仅批准本次操作。'
         :canRemember?'选择「本会话允许此命令」后，仅能在此连接和用户视图中复用相同查询。接管或重连后需重新授权。'

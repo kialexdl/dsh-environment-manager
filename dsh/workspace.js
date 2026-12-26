@@ -11,37 +11,72 @@ function validSavedId(id) {
   return typeof id==='string' && !!id && id===id.trim() && id.length<=2048 && !/[\u0000-\u001f\u007f]/u.test(id);
 }
 
+// A workspace with a default environment must use that environment's main
+// directory. A stale path on a wrapper or a secondary directory is not evidence
+// of ownership. Directory lookups never participate in live authorization.
+function mainDirectory(registry,project) {
+  try {
+    const path=project.defaultEnvironmentId==null ? project.path
+      : registry.environments.mainDirectory(project.defaultEnvironmentId);
+    return typeof path==='string'?path:'';
+  } catch {return '';}
+}
+
 export class WorkspaceGate {
   constructor(registry, directory, config={}) {
     this.registry=registry;
     this.directory=directory;
     this.config=config;
   }
+  describeWorkspace(project) {
+    const path=mainDirectory(this.registry,project);
+    const paths=new Set(path?[path]:[]);
+    if(path && project.defaultEnvironmentId!=null) {
+      try {
+        const environment=this.registry.environments.get?.(project.defaultEnvironmentId);
+        for(const resource of environment?.resources??[]) {
+          if(resource?.kind==='dir' && typeof resource.path==='string' && resource.path)paths.add(resource.path);
+        }
+      } catch { /* A missing optional directory list must not hide the workspace. */ }
+    }
+    return {id:project.id,name:project.name || project.title || path || project.id,path,paths:[...paths]};
+  }
   // Old settings are evidence for a one-time migration, never a runtime restriction.
-  legacyWorkspace() {
+  // A conflict requires a deliberate owner choice, even if a duplicate later goes away.
+  legacyBinding() {
     let pin;
     try {
       pin=JSON.parse(readFileSync(join(this.directory,'workspace-binding.json'),'utf8')).workspaceId;
-      if(!validSavedId(pin))return null;
+      if(!validSavedId(pin))return {status:'confirm'};
     } catch(error) {
-      if(error.code!=='ENOENT')return null;
+      if(error.code!=='ENOENT')return {status:'retry'};
     }
     const {workspaceId,workspaceDirectory:path}=this.config;
-    if(workspaceId!=null && (!validSavedId(workspaceId) || (pin && pin!==workspaceId)))return null;
+    if(workspaceId!=null && (!validSavedId(workspaceId) || (pin && pin!==workspaceId)))return {status:'confirm'};
     const selected=pin ?? workspaceId;
     if(path==null){
       // A durable pin remains removable after the workspace disappears.
-      if(pin)return pin;
-      return selected && this.registry.list().some(project=>project.id===selected)?selected:null;
+      if(pin)return {status:'resolved',workspaceId:pin};
+      if(!selected)return {status:'none'};
     }
-    if(typeof path!=='string' || !isFullyQualified(path))return null;
+    let projects;
+    try {projects=this.registry.list();} catch {return {status:'retry'};}
+    if(path==null)return projects.some(project=>project.id===selected)
+      ? {status:'resolved',workspaceId:selected} : {status:'retry'};
+    if(typeof path!=='string' || !isFullyQualified(path))return {status:'confirm'};
     let canonical;
     try {
       canonical=process.platform==='win32'?realpathSync.native(path):realpathSync(path);
-    }catch{return null;}
-    const matches=this.registry.list().filter(project=>project.path===canonical);
-    if(matches.length!==1 || (selected && selected!==matches[0].id))return null;
-    return matches[0].id;
+    } catch {return {status:'retry'};}
+    const directories=projects.map(project=>mainDirectory(this.registry,project));
+    const matches=projects.filter((_,index)=>directories[index]===canonical);
+    if(matches.length>1 || (matches.length && selected && selected!==matches[0].id))return {status:'confirm'};
+    // When a lookup failed the remaining visible match may not be unique.
+    if(!matches.length || directories.includes('') || !validSavedId(matches[0].id))return {status:'retry'};
+    return {status:'resolved',workspaceId:matches[0].id};
+  }
+  legacyWorkspace() {
+    return this.legacyBinding().workspaceId??null;
   }
   memberships() {
     const excluded=new Set(this.registry.archivedSessionIds);

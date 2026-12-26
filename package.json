@@ -1,6 +1,6 @@
 {
   "name": "dsh-environment-manager",
-  "version": "0.1.12-rc.14",
+  "version": "0.1.12-rc.16",
   "description": "DSH 环境资产、按对话授权的多节点 SSH 共享终端",
   "type": "module",
   "main": "./dsh/host.js",
@@ -10,15 +10,19 @@
     "./client": "./dsh/client.js",
     "./package.json": "./package.json"
   },
-  "engines": {"node": ">=24.9.0", "dsh": "^0.2.2-alpha.3 || ^0.2.3-alpha.1 || ^0.3.0-rc.1"},
-  "peerDependencies": {"@deepseek-ai/dsh-tools": "^0.2.2-alpha.3 || ^0.2.3-alpha.1 || ^0.3.0-rc.1"},
+  "engines": {"node": ">=24.9.0", "dsh": "^0.2.2-alpha.3 || ^0.2.3-alpha.1 || ^0.3.0-rc.1 || ^0.4.0-alpha.1"},
+  "peerDependencies": {"@deepseek-ai/dsh-tools": "^0.2.2-alpha.3 || ^0.2.3-alpha.1 || ^0.3.0-rc.1 || ^0.4.0-alpha.1"},
   "peerDependenciesMeta": {"@deepseek-ai/dsh-tools": {"optional": true}},
   "bin": {"dsh-environment-console": "./bin/console.mjs"},
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml"},
     "client": {"platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-session", "@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]}
   },
-  "files": ["dsh", "lib/*.mjs", "lib/*.py", "lib/*.json", "lib/approval-exemptions.sudoers", "bin", "web", "vendor", "docs", "test/*.test.mjs", "test/fixtures/*.py", "test/fixtures/*.mjs", "cordis.patch.yml", "README.md"],
-  "scripts": {"start": "node bin/console.mjs", "test": "node --test test/*.test.mjs"},
+  "files": ["dsh", "scripts/*.mjs", "lib/*.mjs", "lib/*.py", "lib/*.json", "lib/approval-exemptions.sudoers", "bin", "web", "vendor", "docs", "test/*.test.mjs", "test/fixtures/*.py", "test/fixtures/*.mjs", "cordis.patch.yml", "README.md"],
+  "scripts": {
+    "start": "node bin/console.mjs",
+    "test": "node --test --test-concurrency=3 test/*.test.mjs",
+    "test:hosts": "node scripts/verify-hosts.mjs"
+  },
   "private": true
 }

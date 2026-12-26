@@ -160,7 +160,8 @@ test('native host binds providers to scoped capabilities, rejects stale tool con
     assert.deepEqual(Object.keys(run.parameters.properties),[...run.parameters.required,'mode','purpose','planId','timeout','expect_end_str']);
     const plan=definitions.get('env_approve_plan').tool;
     assert.deepEqual(plan.parameters.required,['hostId','identityId','commands']);
-    assert.deepEqual([plan.parameters.properties.commands.minItems,plan.parameters.properties.commands.maxItems],[2,12]);
+    assert.match(plan.parameters.properties.commands.description,/2 至 12 条/);
+    assert.deepEqual(plan.parameters.properties.commands.items,{type:'string'});
     assert.equal(run.parameters.additionalProperties,false);
     assert.deepEqual(run.parameters.properties.mode.enum,['native','isolated']);
     assert.equal(existsSync(join(dir,'workspace-binding.json')),false,'a background sweep is not an operator workspace selection');

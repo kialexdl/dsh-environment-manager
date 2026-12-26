@@ -4,6 +4,19 @@
 
 Entries are in reverse release order. For the current approval and redaction rules, see the [switch guide](vrp.md#命令审批) and the [operator guide](guide.zh-CN.md#给本对话授权), both in Chinese.
 
+## 0.1.12-rc.16
+
+- One package supports DeepSeek Harness 0.3.0-rc.5 and 0.4.0-alpha.1. Stop the host and back up both host and plugin data before upgrading. Keep separate data directories for parallel installations. Restore backups to roll back. See the [compatibility notes in Chinese](compatibility.md).
+- Version 0.3.0-rc.5 displays a single workspace directory. Version 0.4.0-alpha.1 searches the main and additional directories of each workspace’s default environment. Workspace identifiers distinguish matching names or paths. The plugin rechecks the selection before saving.
+- Existing identifier-based bindings remain in place. Only unarchived conversations belonging to exactly one workspace may use its bindings. Legacy path migration checks main directories only. Ambiguous matches and conflicting identifiers require owner confirmation.
+- All 13 tools provide typed arguments for Programmatic Tool Calling (PTC) and retain full runtime validation. Owner authentication prefers `connection:authentication` and falls back to `connection.authentication` when the first service is unavailable.
+- Huawei switch approval and output rules for running configuration queries remain as in 0.1.12-rc.15. Optional risk assessments continue to use the current conversation model.
+
+## 0.1.12-rc.15
+
+- Once a conversation has permission to connect, `display current-configuration` follows the same default approval rules as ordinary `display` queries on Huawei switches. Full, interface-specific and filtered reads, including recognized abbreviations, no longer prompt individually. Allow lists, deny lists, mandatory approvals and optional risk reviews still apply.
+- The model and shared terminal receive [unredacted running configuration](vrp.md#当前配置的审批和脱敏). Audit and observation records omit the output. Saved configurations and other sensitive queries still require approval each time and return redacted output.
+
 ## 0.1.12-rc.14
 
 - Once a conversation has permission to connect to a Huawei VRP (Versatile Routing Platform) switch, routine single-target `ping` and `tracert` commands run without a separate approval prompt by default. The audit log distinguishes diagnostics from queries.

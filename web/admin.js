@@ -13,8 +13,11 @@ const keyboardResetNote = '下次助手发送按键时会重新申请授权。�
 const arr = v => Array.isArray(v) ? v : [];
 const matches = (rows, id) => arr(rows).find(x => x.id === id);
 const terminalLabel = type => type === 'vrp' ? '华为 VRP' : 'Linux Bash';
-const vrpNotice = '连接授权后，用户视图下的普通 display 查询和常规单目标诊断（ping 连通性测试、tracert 路由跟踪）默认免逐条审批。诊断会主动发包。tracert 最大跳数超过 64 时需逐次人工审批。黑白名单和强制审批优先。启用独立风险评估时仅低风险免审。敏感查询需逐次人工审批。当前配置获批后返回原文，其他敏感查询仍脱敏。切换用户、粘贴已存密码和文件交换不可用。';
-const vrpRawNotice = '批准后，未脱敏的当前配置原文会发送给助手使用的模型并显示在共享终端。内容可能包含凭据、密文、描述和地址，并可能保存在对话历史中。本次批准不可复用。';
+const vrpRawOutput = '未脱敏的当前配置原文会发送给助手使用的模型并显示在共享终端。内容可能包含凭据、密文、描述和地址，并可能保存在对话历史中。';
+const vrpRawNotice = '批准后，' + vrpRawOutput + '本次批准不可复用。';
+const vrpConfigNotice = '查看当前配置（display current-configuration）默认免逐条审批。' + vrpRawOutput + '其他敏感查询仍需逐次人工审批，结果脱敏。';
+const vrpNotice = '连接授权后，用户视图下的普通 display 查询和常规单目标诊断（ping 连通性测试、tracert 路由跟踪）默认免逐条审批。' + vrpConfigNotice +
+  '诊断会主动发包。黑白名单和强制审批优先。tracert 最大跳数超过 64 时需逐次人工审批。启用独立风险评估时仅低风险免审。切换用户、粘贴已存密码和文件交换不可用。';
 const vrpRedactionNotice = '脱敏后，对话仍能看到设备地址和网络拓扑。';
 const label = (rows, id) => matches(rows, id)?.name || id || '—';
 const formValues = form => Object.fromEntries(new FormData(form).entries());
@@ -615,7 +618,8 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
         '<dt>主机指纹</dt><dd><code>' + e(h.hostKey || '尚未保存') + '</code></dd>' +
         '<dt>对话授权模式</dt><dd>' + e(modes[mode] || mode) + ' · 已授权 ' + e(grants.length) + ' 项 · 活跃连接 ' + e(liveConns.length + liveTerms.length) + ' 个</dd>' +
         (h.terminalType !== 'vrp' && h.elevation ? '<dt>切换身份配置</dt><dd><code>' + e(h.elevation.command || ('su - ' + h.elevation.user)) + '</code> → ' + e(h.elevation.user) + '</dd>' : '') +
-        (ws.length ? '<dt>绑定工作区</dt><dd>' + e(ws.map(w => w.name).join('、')) + '</dd>' : '') +
+        (ws.length ? '<dt>绑定工作区</dt><dd>' + e(ws.map(w => ws.some(other => other.id !== w.id && other.name === w.name)
+          ? w.name + '（' + w.id + '）' : w.name).join('、')) + '</dd>' : '') +
       '</dl>' +
       '<hr class="de-sep"><h3>登录账号</h3>' + identitiesHtml +
       '<div class="de-form-foot">' +
@@ -708,8 +712,16 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
   let unboundOnly = false;
   const linkKey = (envId, id) => JSON.stringify([envId, id]);
   const wsName = w => w.name === w.path ? w.path?.split(/[\\/]/).filter(Boolean).at(-1) || w.id : w.name || w.id;
-  const wsLabel = w => '<span class="de-ws-name"><strong>' + e(wsName(w)) + '</strong><small>' +
-    e(w.path || w.id) + (w.available === false ? ' · 已从宿主移除' : '') + '</small></span>';
+  const wsPaths = w => Array.isArray(w.paths) ? w.paths : w.path ? [w.path] : [];
+  const wsSnapshot = w => ({name:w.name, path:w.path, paths:wsPaths(w), available:w.available !== false});
+  function wsLabel(w, number = w.id) {
+    const paths = wsPaths(w);
+    const id = wsName(w) === w.id ? '' : '<span class="de-ws-id" title="工作区编号 ' + e(w.id) + '">编号 <bdi>' + e(number) + '</bdi></span>';
+    const directories = paths.map((path, index) => '<small>' +
+      (paths.length === 1 ? '' : index === 0 ? '主目录　' : '附加目录　') + '<bdi>' + e(path) + '</bdi></small>').join('');
+    return '<span class="de-ws-name"><strong><bdi>' + e(wsName(w)) + '</bdi></strong>' + id +
+      (w.available === false ? '<small>已从宿主移除</small>' : directories) + '</span>';
+  }
 
   async function describeLinks(envId) {
     const result = await api('workspace.describe', {envId});
@@ -755,9 +767,13 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
                 const bound = matches(state.bound, workspaceId);
                 if (Boolean(bound) !== item.add) {
                   const target = bound || matches(state.choices, workspaceId);
-                  if (!target || target.path !== item.w.path || target.name !== item.w.name)
+                  const expected = wsSnapshot(item.w);
+                  if (!target || JSON.stringify(wsSnapshot(target)) !== JSON.stringify(expected))
                     throw Error('工作区已变化，请撤销该项后重新选择');
-                  const next = await api(item.add?'workspace.bind':'workspace.unbind', {envId,workspaceId});
+                  // Updated hosts recheck the reviewed snapshot at the point of mutation.
+                  const args = {envId,workspaceId};
+                  if (Array.isArray(item.w.paths)) args.expectedWorkspace = expected;
+                  const next = await api(item.add?'workspace.bind':'workspace.unbind', args);
                   if (next?.envId !== envId || !Array.isArray(next.bound) || !Array.isArray(next.choices) ||
                       Boolean(matches(next.bound, workspaceId)) !== item.add) throw Error('保存结果未确认，请刷新后核对');
                   state = next;
@@ -765,7 +781,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
                 pendingLinks.delete(linkKey(envId, workspaceId));
                 completed++;
               } catch (error) {
-                linkErrors.push(item.envName + ' / ' + wsName(item.w) + ' · ' + error.message);
+                linkErrors.push(item.envName + ' / ' + wsName(item.w) + '（' + workspaceId + '） · ' + error.message);
               }
             }
           }
@@ -831,7 +847,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       box.innerHTML = '<div class="de-section-head"><h2>'+e(env.name)+'</h2><div class="de-actions">' +
         action('scope','查看主机','de-sm')+action('edit','改名','de-sm')+action('remove','删除','de-sm de-danger')+'</div></div>' +
         '<small>覆盖该环境全部 '+(counts.get(env.id)||0)+' 台主机'+(providers.length?' · 可用来源 '+e(providers.join('、')):'')+'</small>' +
-        '<div data-bind-content></div><small>绑定后，对话仍须遵循主机授权与命令审批规则。</small>';
+        '<div data-bind-content></div><small>绑定按工作区编号生效。同名或共用目录的工作区需分别绑定。对话仍须遵循主机授权与命令审批规则。</small>';
       on(box,'scope',()=>{assetTab='hosts';setScope(env.id);});
       on(box,'edit',()=>environmentForm(env));
       on(box,'remove',()=>deleteAsset('environment',env.id));
@@ -847,21 +863,32 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       if (serial !== version || !main.contains(panel)) return;
       const bound = new Set(state.bound.map(w=>w.id));
       const all = [...state.bound,...state.choices.filter(w=>!bound.has(w.id))];
+      // Keep labels unambiguous even when the search hides another matching prefix.
+      const prefixes = new Map();
+      for (const {id} of all) {
+        const prefix = id.slice(0,8);
+        prefixes.set(prefix, (prefixes.get(prefix) || 0) + 1);
+      }
       summaries.set(env.id,bound.size);
       left();
-      body.innerHTML = '<div class="de-section-head"><div class="de-actions">'+
+      body.innerHTML = (state.migrationPending ? '<div class="de-ws-pending" role="status">无法确认旧绑定的工作区，未自动授权。请勾选正确的工作区，再点击「检查并保存」。</div>' : '') +
+        '<div class="de-section-head"><div class="de-actions">'+
         ['全部 '+all.length,'已绑定 '+bound.size,'未绑定 '+(all.length-bound.size)].map((t,i)=>action('filter'+i,t,'de-sm')).join('')+
-        '</div><input type="search" aria-label="搜索工作区名称或路径" placeholder="搜索工作区名称或路径"></div><div class="de-bind-rows"></div>';
+        '</div><input type="search" aria-label="搜索工作区名称、目录或编号" placeholder="搜索名称、目录或编号"></div><div class="de-bind-rows"></div>';
       const query = body.querySelector('input'), area = body.querySelector('.de-bind-rows');
+      const searchable = text => text.toLowerCase().replaceAll('\\','/');
       let filter = 0;
       function render() {
-        const q = query.value.trim().toLowerCase();
-        const shown = all.filter(w=>(!filter || (filter===1)===bound.has(w.id)) && [w.name,w.path,w.id].some(v=>v?.toLowerCase().includes(q)));
+        const q = searchable(query.value.trim());
+        const shown = all.filter(w=>(!filter || (filter===1)===bound.has(w.id)) &&
+          (!q || [w.name,w.id,...wsPaths(w)].some(v=>v && searchable(v).includes(q))));
         body.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',String(filter===i)));
         area.innerHTML = shown.map(w=>{
           const change = pendingLinks.get(linkKey(env.id,w.id)), was = bound.has(w.id);
           const checked = change?.add ?? was;
-          return '<label><input type="checkbox" '+(checked?'checked':'')+'><svg width="19" height="19" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 5h7l2 2h9v11H2zM2 10h18"/></svg>'+wsLabel(w)+
+          const prefix = w.id.slice(0,8);
+          const number = w.id.length > 8 && prefixes.get(prefix) === 1 ? prefix+'…' : w.id;
+          return '<label><input type="checkbox" '+(checked?'checked':'')+'><svg width="19" height="19" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 5h7l2 2h9v11H2zM2 10h18"/></svg>'+wsLabel(w,number)+
             '<span class="de-ws-tag '+(change?checked?'de-ws-add':'de-ws-del':was?'de-ok':'')+'">'+
             (change?checked?'待绑定':'待解除':was?'已绑定':'未绑定')+'</span></label>';
         }).join('') || '<p class="de-note">'+(all.length?'没有符合筛选条件的工作区。':'暂无工作区，请先在 DSH 中创建工作区。')+'</p>';
@@ -1624,7 +1651,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
   // ==================== Page 3: 操作审计 (audit) ====================
   function vrpAuditNote(details) {
     if (details.terminalType !== 'vrp') return '';
-    if (details.rawConfiguration) return '当前配置原文（未脱敏）';
+    if (details.rawConfiguration) return (details.autoApprovedDisplay ? '普通 display 免审 · ' : '') + '当前配置原文（未脱敏）';
     if (details.redacted) return '敏感查询已脱敏';
     if (details.autoApprovedDiagnostic) return '普通诊断免审';
     return details.autoApprovedDisplay ? '普通 display 免审' : '';
@@ -1807,8 +1834,8 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
     const ex = result.exemption || {};
     if (result.terminalType === 'vrp') {
       const raw = result.rawConfiguration === true;
-      const sensitive = raw || result.redacted === true || result.category === 'configuration' || result.category === 'sensitive';
-      const manual = forced || sensitive;
+      const sensitive = result.redacted === true || result.category === 'sensitive' || (result.category === 'configuration' && !raw);
+      const manual = forced || sensitive || (raw && result.approval?.autoApproveDisplay !== true);
       const automatic = result.approval?.autoApproveDiagnostic === true ? '普通诊断'
         : result.approval?.autoApproveDisplay === true ? '普通 display 查询' : '';
       const summary = !allowed ? '拒绝执行' : manual ? '每次需人工审批'
@@ -1820,7 +1847,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
       return '<p class="' + (!allowed ? 'de-state-err' : manual ? 'de-state-warn' : 'de-state-ok') + '">华为 VRP · ' + summary + '</p>' +
         (allowed && result.command ? '<strong>拟发送命令</strong><pre class="de-code-block de-exact-command">' + e(result.command) + '</pre>' : '') +
         (reason ? '<p>' + e(reason) + '</p>' : '') +
-        (allowed && sensitive ? '<p class="de-state-warn">' + (raw ? vrpRawNotice : vrpRedactionNotice) + '</p>' : '') +
+        (allowed && (raw || sensitive) ? '<p class="de-state-warn">' + (raw ? vrpRawOutput : vrpRedactionNotice) + '</p>' : '') +
         (allowed ? '<p class="de-note">执行前仍需核对会话授权和用户视图。设备是否支持该命令，以实际返回为准。</p>' : '');
     }
 
@@ -1941,7 +1968,7 @@ export function createAdmin({ main, getData, getScope, setScope, api, dialog, cl
                   '<p class="de-note">独立 AI 评估不会扩大权限。启用后，华为 VRP 普通 display 查询和常规单目标诊断仅低风险免审，高风险或无法确定时需人工确认。Linux 可在免审规则文件中写入 ALL 启用全量评估。</p>'
                 : '') +
               '<p class="de-note">命中任一范围的黑名单即拦截（大写 ALL 拦截全部）。已启用且非空的白名单须逐层满足。</p>' +
-              '<p class="de-note">华为 VRP 普通 display 查询和常规单目标诊断（ping、tracert）在连接授权后默认免逐条审批。tracert 最大跳数超过 64 时需逐次人工审批。敏感查询需逐次人工审批。当前配置获批后返回原文，其他敏感查询仍脱敏。要逐条审批某类命令，可在交换机主机的强制人工审批规则中填写 <code>display *</code>、<code>ping</code> 或 <code>tracert</code>，每行一条。白名单仅决定允许执行的范围。</p>' +
+              '<p class="de-note">华为 VRP 普通 display 查询和常规单目标诊断（ping、tracert）在连接授权后默认免逐条审批。tracert 最大跳数超过 64 时需逐次人工审批。' + vrpConfigNotice + '要逐条审批某类命令，可在交换机主机的强制人工审批规则中填写 <code>display current-configuration</code>、<code>display *</code>、<code>ping</code> 或 <code>tracert</code>，每行一条。白名单仅决定允许执行的范围。</p>' +
               '<div class="de-form-foot"><button type="submit" class="de-btn de-primary">保存策略</button></div>' +
             '</form>' +
             (config

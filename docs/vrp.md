@@ -1,15 +1,17 @@
 # 华为交换机接入与验收指南
 
-适用版本为 DSH（DeepSeek Harness）环境管理插件 0.1.12-rc.14。本版支持华为 VRP（Versatile Routing Platform，通用路由平台）的人工终端和对话查询。设备型号、软件版本、账号权限会影响提示符和命令输出，请先用一台设备验证。
+DSH（DeepSeek Harness）环境管理插件 0.1.12-rc.16 使用同一个安装包支持宿主 0.3.0-rc.5 和 0.4.0-alpha.1。华为 VRP（Versatile Routing Platform，通用路由平台）的人工终端、对话查询、审批与脱敏沿用 0.1.12-rc.15 的规则。独立风险评估仍使用当前会话模型。设备型号、软件版本、账号权限会影响提示符和命令输出，请先用一台设备验证。
 
 ## 安装和标记主机
 
-1. 在运行环境管理插件的那套 DSH 中用本地安装包 `dsh-environment-manager-0.1.12-rc.14.tgz` 升级。保留原插件的数据目录和工作区绑定。使用命令行时可在安装包所在目录执行下方的 PowerShell 命令，示例使用网页配置。桌面版应改用对应的桌面配置。
+升级前请关闭宿主，完整备份 `DSH_HOME`（宿主数据目录，含会话和存储）和 `dataDir`（插件数据目录）。并行使用两版时须隔离数据，已升级的宿主数据不支持直接降级。参见[双版本兼容说明](compatibility.md)。
+
+1. 在运行环境管理插件的那套 DSH 中用本地安装包 `dsh-environment-manager-0.1.12-rc.16.tgz` 升级。保留原插件的数据目录和工作区绑定。使用命令行时可在安装包所在目录执行下方的 PowerShell 命令，示例使用网页配置。桌面版应改用对应的桌面配置。
 2. 重启原实例，刷新页面。在「环境管理 → 环境资产」中编辑目标交换机，将「终端类型」改为「华为 VRP（交换机）」，保存后重新连接。已有主机未标记时仍走 Linux Bash 终端。批量来源也可填写 `terminalType`（终端类型）为 `vrp`。本地覆盖在重新导入后仍保留，选择「跟随来源」可恢复上游设置。
 3. 切换类型会断开旧连接并使该主机已有的对话授权失效。仅改类型时保留相同地址、端口对应的指纹以及原登录凭据。无需把密码发给对话。遇到指纹不一致，先通过可信渠道核对设备，勿直接替换记录。
 
 ```powershell
-dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.14.tgz').Path
+dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.16.tgz').Path
 ```
 
 ## 命令审批
@@ -22,7 +24,7 @@ dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.
 | 常规单目标 `ping`（连通性测试）、`tracert`（路由跟踪） | 会主动发包。通过策略检查后直接执行，可在操作审计中搜索「普通诊断免审」 |
 | `tracert` 显式指定 `-m` 超过 64 跳 | 每次人工审批，批准结果不复用 |
 | 更换端口、实例名、过滤条件，或使用新版本的普通子命令 | 重新核对命令策略，通过后直接执行 |
-| `display current-configuration`（查看当前配置），含指定接口和过滤条件 | 每次人工批准后向助手和共享终端返回配置原文，未脱敏 |
+| `display current-configuration`（查看当前配置），含指定接口、其他查询参数和过滤条件 | 与普通查询一样默认免逐条审批，模型和共享终端收到未脱敏的配置原文 |
 | 保存的配置、历史命令、凭据、密钥、认证服务器配置、诊断采集及文件等敏感查询 | 每次都需要人工批准，终端输出脱敏后再提供给助手和共享窗口 |
 | 普通查询或诊断命中黑名单或不满足已启用的非空白名单 | 禁止执行 |
 | 命中强制人工审批规则、启用了全量人工审批 | 每次人工审批 |
@@ -73,7 +75,7 @@ dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.
 **如何预检。** 在管理页面使用命令策略预检，或让助手调用 `env_check_command`（预检命令）。预检不连接交换机。被拒时查看 `reason`（原因）。通过时核对 `command`（拟提交命令）及下列字段。
 
 - `approval.required` 为真表示必须逐次人工审批。
-- `approval.autoApproveDisplay` 为真表示普通信息查询可免逐条审批。`approval.autoApproveDiagnostic` 为真表示普通单目标诊断可免逐条审批。两者均需要有效接入授权。
+- `approval.autoApproveDisplay` 为真表示普通信息查询（含当前配置查询）可免逐条审批。`approval.autoApproveDiagnostic` 为真表示普通单目标诊断可免逐条审批。两者均需要有效接入授权。
 - 若 `approval.aiReviewEnabled` 为真，执行时还要通过独立风险评估。只有低风险免审。审计中的 `autoApprovedDisplay` 和 `autoApprovedDiagnostic` 分别标识实际免审执行的查询与诊断。
 - 以上条件不满足时，沿用该操作自己的审批方式。凭据、终端状态、当前视图和命令策略在执行时会重新核对。
 
@@ -87,34 +89,40 @@ dsh plugin --profile web add (Resolve-Path '.\dsh-environment-manager-0.1.12-rc.
 
 ## 当前配置的审批和脱敏
 
-定位单个接口问题时，优先限定端口。只有需要对照多个接口或检查全局配置时才申请整机查询。
+**接入获准后，查看当前配置默认免逐条审批。** 整机、指定接口、其他查询参数和过滤条件都按普通 `display` 查询处理。定位单个接口问题时，建议限定端口，避免把无关的配置交给模型。
 
 | 命令 | 适用场景 |
 | --- | --- |
-| `display current-configuration interface 25GE1/0/1` | 查看指定接口的当前配置。请换成现场的端口名称 |
+| `display current-configuration interface 100GE1/1/21` | 查看指定接口的当前配置。请换成现场的端口名称 |
 | `display current-configuration` | 查看整机的当前配置 |
 | `display current-configuration \| in Transit` | 仅返回设备匹配到的行，`Transit` 为示例关键字，请换成现场要查的名称 |
 | `display current-configuration configuration bgp \| include peer` | 筛选边界网关协议的邻居配置 |
 | `display current-configuration \| include vlan` | 筛选虚拟局域网配置 |
 
-**每次都需要人批准。** 预检不会向交换机发送命令。提交后请核对设备、账号、视图和完整命令。拒绝或在审批期间撤销权限，插件不会下发查询。既有黑名单和白名单继续生效。不能记住本次批准，不能通过免审规则、用户原话授权或模型风险评估自动放行。配置查询加参数、过滤条件或使用可识别的子命令缩写，同样需要逐次审批。若过滤导致敏感内容的结束标记丢失，插件会隐藏后续内容并请求人工核实。
+**哪些情况仍会拦截或弹窗？** 黑名单和已启用的非空白名单照常限制访问。全量人工审批或命中强制人工审批规则时，每次都要人工批准。若启用独立风险评估，只有低风险查询可直接执行。涉及文件操作的命令仍按敏感查询处理。
 
-**批准前请核对范围。** 在审批窗口选择「仅本次返回原文」后，当前配置会交给助手使用的模型并显示在本次共享终端中，内容可能进入对话历史。接口描述、路由策略、设备返回的凭据字段、密文和其他配置均原样保留。插件不会解密设备密文，也无法保证所有字段均由设备加密。若某些信息不能提供给模型，请缩小查询范围或拒绝申请。不要把密码等敏感值填入命令参数或过滤条件。
+**如何恢复逐条审批？** 在「命令与策略」选择目标交换机，在「强制人工审批规则」中单独写一行 `display current-configuration`。强制审批规则和黑名单也接受 `display current-configuration *` 的写法，两种写法都覆盖整机查询、带参数和过滤的查询。如需禁止助手读取当前配置，可把同一条规则写入黑名单。
 
-**查看匹配行。** 例如，输入 `display current-configuration | in Transit`，审批窗口显示 `display current-configuration | include Transit`。设备匹配到的行可能如下。
+**当前配置按原文返回。** 查询执行后，助手使用的模型和共享终端都会收到未脱敏的配置，内容可能进入对话历史。接口描述、路由策略、设备返回的凭据字段和密文均原样保留。插件不会解密设备密文，也无法保证设备已加密所有字段。不要把密码等敏感值填入命令参数或过滤条件。
+
+**查看匹配行。** 例如，输入 `display current-configuration | in Transit`，插件会发送 `display current-configuration | include Transit`。设备匹配到的行可能如下。
 
 ```text
  description Transit-Uplink
 route-policy Transit-OUT permit node 10
 ```
 
-**结果与记录。** 完整命令及从 `display cur` 开始的当前配置子命令缩写都按原文查询处理。工具返回 `rawConfiguration: true`（配置原文）和 `redacted: false`（未脱敏），首次读取与超时续查采用相同规则。插件仍处理终端控制符、回显和分页。若有截断标记，请限定接口或过滤条件。设备支持哪些缩写取决于其软件版本，建议优先写全命令。插件审计和观察记录仅保留命令及状态等信息，不复制配置正文。共享终端当前会话仍可查看回显。
+**结果与记录。** `display cur`、`display current-config` 等可识别的缩写与完整命令的默认审批和输出规则相同。`display c`、`display cu` 含义不明确，仍需人工审批并脱敏。工具返回 `rawConfiguration: true`（配置原文）和 `redacted: false`（未脱敏），首次读取与超时续查采用相同规则。插件仍处理终端控制符、回显和分页。若有截断标记，请限定接口或过滤条件。设备支持哪些缩写取决于其软件版本，建议优先写全命令。插件审计和观察记录仅保留命令及状态等信息，不复制配置正文。共享终端当前会话仍可查看回显。
 
 **其他敏感查询。** `display saved-configuration`（查看已保存配置）、历史命令、凭据、诊断采集及文件等仍按原方式逐次人工审批、保守脱敏。`redacted: true` 表示已脱敏，`redactedLines`（已隐藏行数）包含暂不识别的语句。部分内容可能整页隐藏。请勿根据缺失行推断某项功能未配置。
 
 **诊断采集可能写文件。** `display diagnostic-information`（采集诊断信息）可能增加设备负载。附带文件名时，设备可将原始信息写入文件。插件只处理终端返回的文本，无法清理设备上的文件。请核对参数和影响再决定是否批准。参见[华为设备诊断信息文件获取指导](https://info.support.huawei.com/network/ptmngsys/Web/help/cn/help.html)。
 
-验收时可先预检带 `| in` 的当前配置查询，拒绝一次并确认命令未发送。再次请求时核对审批窗口显示的拟发送命令和原文提示。批准后，核对描述、策略名称和返回状态。重复执行仍需人工批准。
+**验收步骤**
+
+1. 用 `env_check_command` 预检指定接口的查询和带 `| in` 的过滤查询。在默认策略下，`approval.required` 为假，`approval.autoApproveDisplay` 为真。预检不会发送命令。
+2. 在允许共享配置的测试设备上，授权接入后执行这两条查询，确认没有逐条弹窗。核对结果中的 `rawConfiguration` 标记和接口描述，并确认审计与观察记录不含配置正文。
+3. 临时添加上述强制人工审批规则，重新提交其中一条查询并拒绝。确认设备没有收到命令。再提交时应重新弹窗。验收后恢复原策略。
 
 ## 命令和权限边界
 

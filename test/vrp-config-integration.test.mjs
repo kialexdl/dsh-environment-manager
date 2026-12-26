@@ -12,7 +12,7 @@ import {vrpServer} from './fixtures/vrp-server.mjs';
 const init='screen-length 0 temporary';
 const full='display current-configuration';
 const saved='display saved-configuration';
-const port='interface 25GE1/0/1';
+const port='interface 100GE1/1/21';
 const scoped=full+' '+port;
 const address='ip address 192.0.2.1 255.255.255.0';
 const vlan='vlan 100';
@@ -35,33 +35,39 @@ async function fixture(t,onCommand,backend='node'){
   return {...peer,service,transport,key,ctx,approvals,call,run};
 }
 
-test('configuration queries always need individual approval even under ALL and an exact instruction',async t=>{
+test('full, scoped and filtered current configuration use display approval without saving a grant',async t=>{
   const {ctx,stats,service,key,call,run,approvals}=await fixture(t);
-  for(const command of [full,scoped,'display cur | in vlan','display current-config | include vlan']){
+  const commands=[full,scoped,full+' interface 100GE1/1/22',scoped+' | include vlan',
+    'display cur | in vlan','display current-config | include vlan'];
+  for(const command of commands){
     for(const policy of [await call('policy',{command}),await service.human('policy.check',{...key,command})]){
       assert.equal(policy.allowed,true);
       assert.equal(policy.category,'configuration');
       assert.equal(policy.rawConfiguration,true);
       assert.equal(policy.redacted,false);
-      assert.ok(!policy.approval.autoApproveDisplay);
-      assert.equal(policy.approval.required,true);
+      assert.equal(policy.approval.autoApproveDisplay,true);
+      assert.equal(policy.approval.required,false);
       if(policy.exemption)assert.equal(policy.exemption.canRemember,false);
     }
   }
   assert.equal(stats.session,0);
   assert.equal(approvals.length,0);
-  await call('connect');
-  ctx.approve=d=>{approvals.push(d);return false;};
-  await assert.rejects(run(full));
-  assert.deepEqual(stats.commands,[init]);
-  ctx.approve=d=>{approvals.push(d);return true;};
-  for(const command of [full,full,scoped])assert.equal((await run(command)).status,'completed');
-  const reviews=approvals.filter(a=>a.kind==='run');
-  assert.deepEqual(reviews.map(a=>a.command),[full,full,full,scoped]);
-  assert.ok(reviews.every(a=>a.rawConfiguration===true && a.redacted===false && a.approvalReason &&
-    !a.allowSessionRemember && !a.scopeOffer));
-  assert.equal(service.snapshot().grants[0].approvedCommands,0);
-  assert.deepEqual(stats.commands,[init,full,full,scoped]);
+  delete ctx.consumeUserCommand;
+  ctx.approve=d=>{approvals.push(d);return d.kind==='connect';};
+  for(const command of commands){
+    const result=await run(command);
+    assert.equal(result.status,'completed',command);
+    assert.equal(result.rawConfiguration,true);
+    assert.equal(result.redacted,false);
+  }
+  assert.deepEqual(approvals.map(a=>a.kind),['connect']);
+  assert.match(approvals[0].startupNotice,/当前配置.*原文.*未脱敏|当前配置.*未脱敏.*原文/);
+  const state=service.snapshot();
+  assert.equal(state.grants[0].approvedCommands,0);
+  const completed=state.audit.filter(event=>event.event==='对话调用完成');
+  assert.equal(completed.length,commands.length);
+  assert.ok(completed.every(({details:d})=>d.autoApprovedDisplay && d.rawConfiguration && d.redacted===false));
+  assert.deepEqual(stats.commands,[init,...commands.map(cmd=>cmd.replace(' | in ',' | include '))]);
   assert.equal(stats.exec,0);
 });
 
@@ -83,25 +89,29 @@ test('only current configuration uses raw output; saved configuration and other 
   for(const command of commands){
     const raw=current.includes(command);
     const decision=await call('policy',{command});
-    assert.ok(decision.allowed && decision.approval.required && !decision.approval.autoApproveDisplay,command);
+    assert.equal(decision.allowed,true,command);
+    assert.equal(decision.approval.required,!raw,command);
+    assert.equal(decision.approval.autoApproveDisplay===true,raw,command);
     assert.equal(decision.rawConfiguration===true,raw,command);
     assert.equal(decision.redacted,!raw,command);
     const {result}=await call('run',{command,rawConfiguration:!raw,redacted:raw});
     assert.equal(result.rawConfiguration===true,raw,command);
     assert.equal(result.redacted,!raw,command);
-    if(raw)assert.ok(result.output.includes('secret '+marker),command);
-    else {
-      assert.ok(result.redactedLines>0,command);
-      assert.ok(!JSON.stringify(result).includes(marker),command);
+    if(raw){
+      assert.ok(result.output.includes('secret '+marker),command);
+      assert.equal(approvals.length,1);
+      continue;
     }
+    assert.ok(result.redactedLines>0,command);
+    assert.ok(!JSON.stringify(result).includes(marker),command);
     const approval=approvals.at(-1);
     assert.equal(approval.rawConfiguration===true,raw,command);
     assert.equal(approval.redacted,!raw,command);
     assert.ok(!approval.allowSessionRemember && !approval.scopeOffer);
     assert.equal(approval.command,command);
   }
-  assert.equal(approvals.length,commands.length+1);
-  assert.equal(reviews,0);
+  assert.equal(approvals.length,protectedQueries.length+1);
+  assert.equal(reviews,current.length);
   assert.match(approvals.at(-1).approvalReason,/写入文件/);
   assert.deepEqual(stats.commands,[init,...commands]);
   assert.equal(JSON.stringify(service.snapshot()).includes(marker),false);
@@ -135,9 +145,41 @@ test('in and include refer to the same restricted configuration filter in either
   assert.equal(stats.session,0);
 });
 
+test('connection denial, force-all, risk review and policy changes stop automatic configuration reads',async t=>{
+  const {ctx,service,key,stats,call,run,approvals,transport}=await fixture(t);
+  const global=rule=>service.human('policy.set',{scope:'global',rule:{allowEnabled:false,...rule}});
+  ctx.approve=d=>{approvals.push(d);return false;};
+  await assert.rejects(run(full));
+  assert.deepEqual(approvals.map(a=>a.kind),['connect']);
+  assert.equal(stats.session,0);
+  ctx.approve=d=>{approvals.push(d);return d.kind==='connect';};
+  await call('connect');
+  await global({forceAllApproval:true});
+  await assert.rejects(run(full));
+  assert.match(approvals.at(-1).approvalReason,/全量/);
+  await global({forceAllApproval:false,aiReviewEnabled:true});
+  for(const level of ['high','unknown']){
+    ctx.reviewRisk=()=>({level,reason:'test'});
+    await assert.rejects(run(scoped));
+    const approval=approvals.at(-1);
+    assert.equal(approval.riskReview.level,level);
+    assert.equal(approval.rawConfiguration,true);
+    assert.ok(!approval.allowSessionRemember);
+  }
+  await global({aiReviewEnabled:false});
+  transport.startTextRun=(id,command,opts)=>{
+    service.store.setPolicy('host:'+key.hostId,{allowEnabled:false,requireApproval:[full]});
+    opts.verify();
+    assert.fail('stale approval was accepted');
+  };
+  await assert.rejects(run(scoped),/免审条件已变化/);
+  assert.deepEqual(stats.commands,[init]);
+});
+
 test('revoking a pending configuration grant never submits its command',async t=>{
   const {ctx,service,key,stats,call,run}=await fixture(t);
   await call('connect');
+  await service.human('policy.set',{scope:'host:'+key.hostId,rule:{allowEnabled:false,requireApproval:[full]}});
   const opened=Promise.withResolvers(),decision=Promise.withResolvers();
   ctx.approve=details=>{opened.resolve(details);return decision.promise;};
   const pending=assert.rejects(run(scoped));
@@ -216,7 +258,7 @@ for(const backend of ['node','native'])test(backend+' split saved configuration 
     assert.equal(stats.exec,0);
   });
 
-for(const backend of ['node','native'])test(backend+' approved current configuration survives a split reply and timeout without copying output to observations or audit',
+for(const backend of ['node','native'])test(backend+' auto-approved current configuration survives a split reply and timeout without copying output to observations or audit',
   {timeout:15000},async t=>{
     const [name,left,right]=Array.from({length:3},()=>randomUUID());
     const requested=full+' | IN '+name;
@@ -264,8 +306,7 @@ for(const backend of ['node','native'])test(backend+' approved current configura
     }
     assert.deepEqual(frame.recentCommands.map(row=>row.command),[command]);
     assert.deepEqual(noCopies().filter(e=>e.type==='command').map(e=>e.text),[command]);
-    assert.deepEqual(approvals.map(a=>a.kind),['connect','run']);
-    assert.equal(approvals[1].command,command);
+    assert.deepEqual(approvals.map(a=>a.kind),['connect']);
     assert.deepEqual(stats.commands,[init,command]);
     assert.equal(stats.exec,0);
   });

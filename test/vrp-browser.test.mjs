@@ -97,7 +97,9 @@ test('owner console and DSH approval show the selected VRP view without Linux ex
     assert.match(text,/黑白名单.*强制审批/);
     assert.match(text,/风险评估.*仅低风险免审/);
     assert.match(text,/敏感查询.*逐次人工审批.*脱敏/);
-    assert.match(text,/当前配置.*原文/);
+    assert.match(text,/当前配置[^。]*默认免逐条审批/);
+    assert.match(text,/未脱敏.*原文.*模型.*共享终端/);
+    assert.doesNotMatch(text,/当前配置获批后/);
     assert.doesNotMatch(text,/本会话允许此命令/);
   }
   Object.assign(row,{kind:'run',command:'display example-feature',approvalReason:'请核实参数',allowSessionRemember:false});
@@ -132,7 +134,8 @@ test('audit distinguishes automatic queries, automatic diagnostics and protected
   const rows={},main={querySelector:key=>rows[key]??={},querySelectorAll:()=>[]};
   const audit=[{command:'display version',autoApprovedDisplay:true},{command:'display saved-configuration',redacted:true},
     {command:'tracert -m 12 192.0.2.2',autoApprovedDiagnostic:true},{command:'ping 192.0.2.1'},
-    {command:'display current-configuration',rawConfiguration:true,redacted:false}]
+    {command:'display current-configuration',rawConfiguration:true,redacted:false},
+    {command:'display current-configuration interface 100GE1/1/21',rawConfiguration:true,autoApprovedDisplay:true}]
     .map(details=>({event:'对话调用完成',at:Date.now(),details:{terminalType:'vrp',...details}}));
   const admin=createAdmin({main,getData:()=>({audit}),report:assert.fail});
   admin.render('audit');
@@ -146,7 +149,10 @@ test('audit distinguishes automatic queries, automatic diagnostics and protected
   rows['[data-audit-search]'].oninput({target:{value:'免审'}});
   assert.match(table.innerHTML,/display version/);
   assert.match(table.innerHTML,/tracert -m 12/);
-  assert.doesNotMatch(table.innerHTML,/current-configuration|ping 192/);
+  assert.match(table.innerHTML,/current-configuration interface 100GE1\/1\/21/);
+  assert.match(table.innerHTML,/当前配置原文（未脱敏）/);
+  assert.equal((table.innerHTML.match(/current-configuration/g)??[]).length,1);
+  assert.doesNotMatch(table.innerHTML,/ping 192/);
   rows['[data-audit-search]'].oninput({target:{value:'诊断免审'}});
   assert.match(table.innerHTML,/tracert -m 12/);
   assert.doesNotMatch(table.innerHTML,/display version|ping 192/);
@@ -180,6 +186,8 @@ test('connection and policy pages keep Linux publishing and exemptions separate 
   admin.render('manage');
   assert.match(panel.innerHTML,/普通 display 查询.*ping.*tracert.*默认免逐条审批/);
   assert.match(panel.innerHTML,/tracert 最大跳数超过 64 时需逐次人工审批/);
+  assert.match(panel.innerHTML,/当前配置[^。]*默认免逐条审批/);
+  assert.match(panel.innerHTML,/未脱敏.*模型.*共享终端/);
   assert.match(check.elements.command.placeholder,/display version/);
   await check.onsubmit({preventDefault(){}});
   assert.match(out.innerHTML,/每次需人工审批/);
@@ -226,6 +234,18 @@ test('connection and policy pages keep Linux publishing and exemptions separate 
   await check.onsubmit({preventDefault(){}});
   assert.match(out.innerHTML,/可按查询策略申请/);
   assert.doesNotMatch(out.innerHTML,/免审|免逐条审批/);
+  check.elements.command.value='display current-configuration interface 100GE1/1/21';
+  decision={terminalType:'vrp',allowed:true,category:'configuration',command:check.elements.command.value,
+    rawConfiguration:true,redacted:false,approval:{required:false,autoApproveDisplay:true}};
+  await check.onsubmit({preventDefault(){}});
+  assert.match(out.innerHTML,/连接授权后默认免逐条审批/);
+  assert.match(out.innerHTML,/未脱敏.*模型.*共享终端/);
+  assert.doesNotMatch(out.innerHTML,/每次需人工审批|批准后|本次批准|脱敏后|已脱敏/);
+  decision.approval.aiReviewEnabled=true;
+  await check.onsubmit({preventDefault(){}});
+  assert.match(out.innerHTML,/风险评估.*仅低风险免审.*人工审批/);
+  assert.match(out.innerHTML,/未脱敏.*模型.*共享终端/);
+  assert.doesNotMatch(out.innerHTML,/每次需人工审批|默认免逐条审批|批准后/);
   check.elements.command.value='display current-configuration | in vpn';
   decision={terminalType:'vrp',allowed:true,category:'configuration',command:'display current-configuration | include vpn',
     rawConfiguration:true,redacted:false,approval:{required:true,reason:'全量人工审批'}};

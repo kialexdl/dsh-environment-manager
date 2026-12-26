@@ -122,3 +122,11 @@ test('the browser composer attests only an explicit submit on the session that o
   assert.equal(posts.length,1);
   for(const clean of cleanups)clean?.();
 });
+
+test('resuming a delayed queue does not renew an expired browser submission',()=>{
+  const {intents,text,expect,observe,advance}=fixture();
+  assert.equal(intents.submit('chat',text),true);
+  advance();
+  observe(text);
+  assert.equal(intents.consume(expect),false);
+});

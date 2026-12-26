@@ -123,9 +123,11 @@ test('changed parameter and filter values need no saved approval and still obey 
   assert.equal(stats.exec,0);
 });
 
-test('filtered current configuration returns unmasked output only on each explicit approval',async t=>{
+test('a mandatory configuration rule requires each approval and still returns unmasked output',async t=>{
   const {ctx,service,stats,call,run,marker}=await fixture(t,{linuxAll:true});
   const command=filteredConfig.replace('| include peer','|in peer');
+  assert.equal((await call('policy',{command})).approval.autoApproveDisplay,true);
+  await service.human('policy.set',{scope:'env:default',rule:{allowEnabled:false,requireApproval:['display current-configuration']}});
   const preview=await call('policy',{command});
   assert.equal(preview.command,filteredConfig);
   assert.equal(preview.rawConfiguration,true);
